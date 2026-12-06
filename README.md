@@ -1,3 +1,32 @@
+## Custom Build (`feat/custom-builds`): Changelog & Downloads
+
+> Rolling custom build maintained on [`oktavsm/zapfast`](https://github.com/oktavsm/zapfast/tree/feat/custom-builds) on top of upstream [`crmne/zapfast`](https://github.com/crmne/zapfast) (`bd13e95`).
+
+### Downloads (`custom-latest`)
+
+- **Release page**: [ZapFast Custom Build (Latest)](https://github.com/oktavsm/zapfast/releases/tag/custom-latest)
+- **Linux x86_64** (Debian 12+ / Ubuntu 22.10+ / Fedora 37+): [`zapfast-custom-linux-x86_64.tar.gz`](https://github.com/oktavsm/zapfast/releases/download/custom-latest/zapfast-custom-linux-x86_64.tar.gz)
+- **Windows x86_64**: [`zapfast-custom-windows-x86_64.zip`](https://github.com/oktavsm/zapfast/releases/download/custom-latest/zapfast-custom-windows-x86_64.zip)
+- **Checksums**: [`SHA256SUMS.txt`](https://github.com/oktavsm/zapfast/releases/download/custom-latest/SHA256SUMS.txt)
+
+### Included Features & Changelog
+
+- **WhatsApp Communities tab & browsing** ([`crmne/zapfast#1196`](https://github.com/crmne/zapfast/pull/1196))
+  - Dedicated **Communities** tab in the left rail (`Ctrl+Shift+3` on Linux/Windows, `Control+Shift+3` on macOS).
+  - Announcements and linked subgroup overview with quick community switcher in conversation headers.
+  - Community badges on chat cards, one-click join for unjoined subgroups, and local archive caching/sync.
+- **WhatsApp Communities management** ([`crmne/zapfast#1253`](https://github.com/crmne/zapfast/pull/1253))
+  - Create new communities (with optional description and General group), link existing standalone groups you administer, and create or remove/unlink subgroups directly.
+  - Deactivate communities, browse all community members in a searchable modal, collapse/expand community cards, and manually pin or reorder communities (`Pin`/`Unpin`, `Move up`/`Move down`).
+- **Expandable searchable group members view** ([`crmne/zapfast#1252`](https://github.com/crmne/zapfast/pull/1252))
+  - **View all** entry in the group info panel opening a full searchable member list with accent-insensitive name search and formatted phone-number matching.
+  - Full keyboard support (`Escape` to return to overview and visual-order tab navigation).
+- **Toggleable chat-card label mini-pills** ([`crmne/zapfast#1195`](https://github.com/crmne/zapfast/pull/1195))
+  - Compact colored label pills shown directly beneath the message preview on chat cards (with `+N` overflow badge), stacked cleanly alongside community badges when both apply.
+  - Toggleable in **Settings > Chats > Show label badges in chat list**.
+
+---
+
 <p align="center">
   <img src="docs/assets/images/logo.svg" alt="ZapFast logo" width="88" height="88">
 </p>
