@@ -1016,8 +1016,14 @@ wearing it, channels included. A label is one more chip: picking it lets go of
 the other chips, it does not narrow search or the archive. Click the active
 label chip again, or **All**, to see every chat.
 
-A thin rail runs down the left of the chat list: **Chats**, **Calls**, and
-**Communities** at the top;
+Chats wearing one or more labels also display compact coloured label pills under
+their message preview in the chat list, with a **+N** badge when more labels
+overflow the row width. You can turn these card badges off in **Settings >
+Chats > Show label badges in chat list** to keep every chat row compact.
+
+A thin rail runs down the left of the chat list: **Chats** (`Ctrl+Shift+1`, Cmd
+on macOS), **Calls** (`Ctrl+Shift+2`, Cmd on macOS), and **Communities**
+(`Ctrl+Shift+3`, `Control+Shift+3` on macOS) at the top;
 **Starred**, **Archived** and **Locked** (while you have archived or locked
 chats), **Settings**, and your own picture (the account switcher) at the
 bottom. The one on screen is lit. The chat list's header keeps its title, **New

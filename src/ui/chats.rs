@@ -1049,10 +1049,15 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
         .id_salt("chat-list")
         .auto_shrink([false, false]);
     let list_id = ui.make_persistent_id(egui::IdSalt::new("chat-list"));
+    let first_row_id = list_id.with("first-row-height");
+    let previous_first_row_height = ui
+        .ctx()
+        .data(|data| data.get_temp::<f32>(first_row_id))
+        .unwrap_or(first_row_height);
     if let Some(offset) = widgets::take_scroll_offset(ui.ctx(), list_id) {
         scroll_area = scroll_area.vertical_scroll_offset(offset.y);
     }
-    if to_top && near_top(ui, "chat-list", first_row_height) {
+    if to_top && near_top(ui, "chat-list", previous_first_row_height) {
         scroll_area = scroll_area.vertical_scroll_offset(0.0);
     }
     let target_row = app
@@ -1140,8 +1145,10 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
         }
     });
     if !copy {
-        ui.ctx()
-            .data_mut(|data| data.insert_temp(shared_offset_id(), output.state.clamped_offset().y));
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(shared_offset_id(), output.state.clamped_offset().y);
+            data.insert_temp(first_row_id, first_row_height);
+        });
     }
     app.scroll_route
         .place(crate::app::ScrollPane::Chats, output.inner_rect);
@@ -1149,6 +1156,11 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
     ui.ctx().data_mut(|data| {
         data.insert_temp(list_offset_id(), output.state.clamped_offset().y);
         data.insert_temp(list_offset_id().with("id"), output.id);
+        data.insert_temp(
+            list_offset_id().with("content_height"),
+            output.content_size.y,
+        );
+        data.insert_temp(list_offset_id().with("inner_rect"), output.inner_rect);
     });
 }
 
@@ -1291,11 +1303,14 @@ fn locked_list(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn row_height_for(app: &App, chat: &Chat) -> f32 {
+    let mut extra = 0.0;
     if super::communities::has_chat_badge(app, chat) {
-        theme::ROW_HEIGHT + super::communities::CARD_BADGE_ROW_EXTRA
-    } else {
-        theme::ROW_HEIGHT
+        extra += super::communities::CARD_BADGE_ROW_EXTRA;
     }
+    if app.settings.show_label_pills && labels::has_chat_labels(app, chat) {
+        extra += labels::CARD_PILL_ROW_EXTRA;
+    }
+    theme::ROW_HEIGHT + extra
 }
 
 fn row_layout(app: &App, chats: &[Chat]) -> (Vec<f32>, Vec<f32>, f32) {
@@ -1732,12 +1747,28 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat, list_salt: &str) -> egui::
     let now = crate::util::now();
     let muted = chat.muted(now);
     let community_badge = super::communities::chat_badge(app, chat);
-    let has_labels = community_badge.is_some();
-    let row_height = if has_labels {
-        theme::ROW_HEIGHT + super::communities::CARD_BADGE_ROW_EXTRA
+    let worn_labels: Vec<crate::model::Label> = if app.settings.show_label_pills {
+        labels::chat_labels(app, chat)
+            .into_iter()
+            .cloned()
+            .collect()
     } else {
-        theme::ROW_HEIGHT
+        Vec::new()
     };
+    let has_community = community_badge.is_some();
+    let has_label_pills = !worn_labels.is_empty();
+    let has_labels = has_community || has_label_pills;
+    let row_height = theme::ROW_HEIGHT
+        + if has_community {
+            super::communities::CARD_BADGE_ROW_EXTRA
+        } else {
+            0.0
+        }
+        + if has_label_pills {
+            labels::CARD_PILL_ROW_EXTRA
+        } else {
+            0.0
+        };
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::hover());
     // Key the clickable row widget ID explicitly by list and chat so scrolled
     // viewport range shifts never renumber a visible chat row.
@@ -1950,6 +1981,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat, list_salt: &str) -> egui::
             widgets::line(ui, "", theme::regular(13.0), preview_color, 1.0, 1)
         };
         preview.paint(ui, pos2(x, line_y), preview_color);
+        let mut badge_y = rect.top() + 58.0;
         if let Some((badge_name, badge_color)) = community_badge {
             super::communities::paint_card_badge(
                 ui,
@@ -1958,8 +1990,13 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat, list_salt: &str) -> egui::
                 badge_color,
                 left,
                 right,
-                rect.top() + 58.0,
+                badge_y,
             );
+            badge_y += super::communities::CARD_BADGE_ROW_EXTRA;
+        }
+        if has_label_pills {
+            let label_refs: Vec<&crate::model::Label> = worn_labels.iter().collect();
+            labels::paint_card_pills(ui, &palette, &label_refs, left, right, badge_y);
         }
     }
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -3544,6 +3581,88 @@ mod tests {
         assert_eq!(
             id_before, id_after,
             "chat row widget ID must stay stable across scrolled range shifts"
+        );
+    }
+
+    #[test]
+    fn mixed_height_chat_list_scrolls_to_reveal_offscreen_labeled_row() {
+        let (_directory, mut app, _ids, ctx) = rail_app(0);
+        app.labels = vec![crate::model::Label {
+            id: "label-work".into(),
+            name: "Work".into(),
+            color_hex: "#3b82f6".into(),
+            created_at: 1,
+        }];
+        let mut expected_total = 0.0;
+        for index in 0..16 {
+            let mut chat = Chat::new(
+                format!("1555000{index:04}@s.whatsapp.net"),
+                format!("Chat {index:02}"),
+            );
+            // Newer timestamps first so chat 0 is at the top and chat 15 at the bottom.
+            chat.last_activity = 1_000 - index as i64;
+            if index % 2 == 0 {
+                chat.labels = vec!["label-work".into()];
+                expected_total += theme::ROW_HEIGHT + labels::CARD_PILL_ROW_EXTRA;
+            } else {
+                expected_total += theme::ROW_HEIGHT;
+            }
+            app.chats.push(chat);
+        }
+        let target = app.chats[14].id.clone(); // labeled row well below a 360px viewport
+        assert!(labels::has_chat_labels(&app, &app.chats[14]));
+        assert!(!labels::has_chat_labels(&app, &app.chats[13]));
+
+        let draw = |app: &mut App| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(360.0, 360.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    show(app, ui);
+                },
+            );
+            output.textures_delta.clear();
+        };
+        draw(&mut app);
+        draw(&mut app);
+
+        let content_height = ctx
+            .data(|data| data.get_temp::<f32>(list_offset_id().with("content_height")))
+            .expect("content height recorded");
+        assert!(
+            (content_height - expected_total).abs() < 1.0,
+            "total scroll extent {content_height} should match mixed row heights {expected_total}"
+        );
+        assert!(
+            ctx.data(|data| data.get_temp::<Rect>(chat_row_id(&target)))
+                .is_none(),
+            "deep off-screen labeled row starts virtualized out"
+        );
+
+        app.scroll_chat_into_view = Some(target.clone());
+        draw(&mut app);
+        draw(&mut app);
+
+        let inner_rect = ctx
+            .data(|data| data.get_temp::<Rect>(list_offset_id().with("inner_rect")))
+            .expect("list viewport recorded");
+        let offset = ctx
+            .data(|data| data.get_temp::<f32>(list_offset_id()))
+            .expect("scroll offset recorded");
+        let revealed = ctx
+            .data(|data| data.get_temp::<Rect>(chat_row_id(&target)))
+            .expect("target labeled row is drawn after scrolling into view");
+        assert!(offset > 0.0, "list scrolled down to reveal target row");
+        assert_eq!(
+            revealed.height(),
+            theme::ROW_HEIGHT + labels::CARD_PILL_ROW_EXTRA
+        );
+        assert!(
+            revealed.top() >= inner_rect.top() - 1.0
+                && revealed.bottom() <= inner_rect.bottom() + 1.0,
+            "revealed row {revealed:?} must lie within viewport {inner_rect:?}"
         );
     }
 }
