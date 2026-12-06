@@ -114,10 +114,47 @@ jobs:
           else
             tar czf "${{ matrix.archive }}" "$pkg"
           fi
+      - name: Package Windows Installer (.msi)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $wix = Join-Path $env:USERPROFILE ".dotnet\tools\wix.exe"
+          & $wix extension add --global WixToolset.Util.wixext/5.0.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $versionMatch = Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1
+          if (-not $versionMatch) { throw "Could not determine package version from Cargo.toml" }
+          $version = $versionMatch.Matches[0].Groups[1].Value.Split('-')[0]
+
+          $payload = Join-Path (Get-Location) "dist\windows-msi-input"
+          New-Item -ItemType Directory -Force $payload | Out-Null
+          Copy-Item "target\${{ matrix.target }}\release\zapfast.exe", README.md, LICENSE, THIRD-PARTY-NOTICES.md, `
+            packaging\windows\zapfast-installer.txt $payload
+
+          $msiOut = "dist\zapfast-custom-windows-x86_64.msi"
+          & $wix build packaging\windows\zapfast.wxs `
+            -arch x64 `
+            -ext WixToolset.Util.wixext `
+            -d "Version=$version" `
+            -d "SourceDir=$payload" `
+            -pdbtype none `
+            -o $msiOut
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $msiFile = Get-Item $msiOut
+          if ($msiFile.Length -lt 1048576) { throw "Unexpectedly small MSI output: $($msiFile.Length) bytes" }
+          Write-Host "Built $($msiFile.Name) ($($msiFile.Length) bytes) for version $version"
+          Remove-Item -Recurse -Force $payload
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
-          path: dist/${{ matrix.archive }}
+          path: |
+            dist/zapfast-custom-*.tar.gz
+            dist/zapfast-custom-*.zip
+            dist/zapfast-custom-*.msi
           retention-days: 14
           if-no-files-found: error
 
@@ -140,7 +177,11 @@ jobs:
       - name: Generate checksums
         run: |
           cd dist
-          sha256sum zapfast-custom-linux-x86_64.tar.gz zapfast-custom-windows-x86_64.zip > SHA256SUMS.txt
+          sha256sum \
+            zapfast-custom-linux-x86_64.tar.gz \
+            zapfast-custom-windows-x86_64.msi \
+            zapfast-custom-windows-x86_64.zip \
+            > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Update rolling pre-release
         env:
@@ -159,8 +200,9 @@ jobs:
             echo "- Built: $built_at"
             echo ""
             echo "### Downloads"
+            echo "- Windows x86_64 Installer (recommended, per-user, no admin rights): \`zapfast-custom-windows-x86_64.msi\`"
+            echo "- Windows x86_64 Portable: \`zapfast-custom-windows-x86_64.zip\`"
             echo "- Linux x86_64 (Debian 12+ / Ubuntu 22.10+ / Fedora 37+): \`zapfast-custom-linux-x86_64.tar.gz\`"
-            echo "- Windows x86_64: \`zapfast-custom-windows-x86_64.zip\`"
             echo "- Checksums: \`SHA256SUMS.txt\`"
             echo ""
             echo "### Recent Changes"
@@ -170,7 +212,7 @@ jobs:
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             for existing in $(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'); do
               case "$existing" in
-                zapfast-custom-linux-x86_64.tar.gz|zapfast-custom-windows-x86_64.zip|SHA256SUMS.txt)
+                zapfast-custom-linux-x86_64.tar.gz|zapfast-custom-windows-x86_64.msi|zapfast-custom-windows-x86_64.zip|SHA256SUMS.txt)
                   ;;
                 *)
                   gh release delete-asset "$tag" "$existing" --repo "$GITHUB_REPOSITORY" --yes
@@ -179,6 +221,7 @@ jobs:
             done
             gh release upload "$tag" \
               dist/zapfast-custom-linux-x86_64.tar.gz \
+              dist/zapfast-custom-windows-x86_64.msi \
               dist/zapfast-custom-windows-x86_64.zip \
               dist/SHA256SUMS.txt \
               --repo "$GITHUB_REPOSITORY" \
@@ -191,6 +234,7 @@ jobs:
           else
             gh release create "$tag" \
               dist/zapfast-custom-linux-x86_64.tar.gz \
+              dist/zapfast-custom-windows-x86_64.msi \
               dist/zapfast-custom-windows-x86_64.zip \
               dist/SHA256SUMS.txt \
               --repo "$GITHUB_REPOSITORY" \

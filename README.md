@@ -5,8 +5,9 @@
 ### Downloads (`custom-latest`)
 
 - **Release page**: [ZapFast Custom Build (Latest)](https://github.com/oktavsm/zapfast/releases/tag/custom-latest)
+- **Windows x86_64 Installer (Recommended)**: [`zapfast-custom-windows-x86_64.msi`](https://github.com/oktavsm/zapfast/releases/download/custom-latest/zapfast-custom-windows-x86_64.msi) (per-user install, adds Start Menu shortcut, no admin rights required; updates existing ZapFast installs in place while preserving chats and settings; quit ZapFast before running)
+- **Windows x86_64 Portable**: [`zapfast-custom-windows-x86_64.zip`](https://github.com/oktavsm/zapfast/releases/download/custom-latest/zapfast-custom-windows-x86_64.zip)
 - **Linux x86_64** (Debian 12+ / Ubuntu 22.10+ / Fedora 37+): [`zapfast-custom-linux-x86_64.tar.gz`](https://github.com/oktavsm/zapfast/releases/download/custom-latest/zapfast-custom-linux-x86_64.tar.gz)
-- **Windows x86_64**: [`zapfast-custom-windows-x86_64.zip`](https://github.com/oktavsm/zapfast/releases/download/custom-latest/zapfast-custom-windows-x86_64.zip)
 - **Checksums**: [`SHA256SUMS.txt`](https://github.com/oktavsm/zapfast/releases/download/custom-latest/SHA256SUMS.txt)
 
 ### Included Features & Changelog
