@@ -1,0 +1,210 @@
+name: Custom Builds
+
+on:
+  push:
+    branches: [feat/custom-builds]
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+  workflow_dispatch:
+
+concurrency:
+  group: custom-builds-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: check
+    if: github.repository == 'oktavsm/zapfast'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libasound2-dev libpipewire-0.3-dev clang libclang-dev cmake perl
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: custom-check
+          cache-on-failure: false
+      - name: Formatting
+        run: cargo fmt --all --check
+      - name: Policy checks
+        run: |
+          python3 .github/scripts/check-dependency-sources.py
+          python3 .github/scripts/check-review-evidence.py
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --locked --all-targets
+
+  build:
+    name: build (${{ matrix.target }})
+    needs: check
+    if: github.repository == 'oktavsm/zapfast'
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            container: debian:12
+            artifact: zapfast-linux-x86_64
+            archive: zapfast-custom-linux-x86_64.tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            container: ''
+            artifact: zapfast-windows-x86_64
+            archive: zapfast-custom-windows-x86_64.zip
+    steps:
+      - name: GUI build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config \
+            libxkbcommon-dev libwayland-dev libgl1-mesa-dev libasound2-dev \
+            libpipewire-0.3-dev clang libclang-dev cmake perl
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "custom-release-${{ matrix.target }}"
+          cache-on-failure: false
+      - name: Build release binary
+        run: cargo build --locked --release --target ${{ matrix.target }}
+      - name: Package archive
+        shell: bash
+        run: |
+          pkg="zapfast-custom-${{ matrix.target == 'x86_64-unknown-linux-gnu' && 'linux-x86_64' || 'windows-x86_64' }}"
+          mkdir -p "dist/$pkg"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp "target/${{ matrix.target }}/release/zapfast.exe" "dist/$pkg/"
+          else
+            cp "target/${{ matrix.target }}/release/zapfast" "dist/$pkg/"
+          fi
+          cp README.md LICENSE THIRD-PARTY-NOTICES.md packaging/zapfast-portable.txt "dist/$pkg/"
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            cp --parents packaging/applications/zapfast.desktop packaging/icons/zapfast.svg "dist/$pkg/"
+            for f in contrib/omarchy/zapfast.json.tpl contrib/omarchy/zapfast-theme; do
+              if [ -e "$f" ]; then
+                cp --parents "$f" "dist/$pkg/"
+              fi
+            done
+          fi
+          cd dist
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            7z a "${{ matrix.archive }}" "$pkg"
+          else
+            tar czf "${{ matrix.archive }}" "$pkg"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.archive }}
+          retention-days: 14
+          if-no-files-found: error
+
+  publish:
+    name: publish rolling build and prune old artifacts
+    needs: build
+    if: github.repository == 'oktavsm/zapfast'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 20
+      - uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate checksums
+        run: |
+          cd dist
+          sha256sum zapfast-custom-linux-x86_64.tar.gz zapfast-custom-windows-x86_64.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Update rolling pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="custom-latest"
+          short_sha="${GITHUB_SHA::7}"
+          built_at="$(date -u '+%Y-%m-%d %H:%M UTC')"
+          git tag -f "$tag" "$GITHUB_SHA"
+          git push -f origin "refs/tags/$tag"
+
+          {
+            echo "Rolling pre-release build from branch \`feat/custom-builds\`."
+            echo ""
+            echo "- Commit: \`$short_sha\`"
+            echo "- Built: $built_at"
+            echo ""
+            echo "### Downloads"
+            echo "- Linux x86_64 (Debian 12+ / Ubuntu 22.10+ / Fedora 37+): \`zapfast-custom-linux-x86_64.tar.gz\`"
+            echo "- Windows x86_64: \`zapfast-custom-windows-x86_64.zip\`"
+            echo "- Checksums: \`SHA256SUMS.txt\`"
+            echo ""
+            echo "### Recent Changes"
+            git log -n 8 --no-merges --pretty=format:"- %h %s"
+          } > /tmp/release-notes.md
+
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            for existing in $(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'); do
+              case "$existing" in
+                zapfast-custom-linux-x86_64.tar.gz|zapfast-custom-windows-x86_64.zip|SHA256SUMS.txt)
+                  ;;
+                *)
+                  gh release delete-asset "$tag" "$existing" --repo "$GITHUB_REPOSITORY" --yes
+                  ;;
+              esac
+            done
+            gh release upload "$tag" \
+              dist/zapfast-custom-linux-x86_64.tar.gz \
+              dist/zapfast-custom-windows-x86_64.zip \
+              dist/SHA256SUMS.txt \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+            gh release edit "$tag" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "ZapFast Custom Build (Latest)" \
+              --notes-file /tmp/release-notes.md \
+              --prerelease
+          else
+            gh release create "$tag" \
+              dist/zapfast-custom-linux-x86_64.tar.gz \
+              dist/zapfast-custom-windows-x86_64.zip \
+              dist/SHA256SUMS.txt \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "ZapFast Custom Build (Latest)" \
+              --notes-file /tmp/release-notes.md \
+              --prerelease
+          fi
+      - name: Delete previous workflow artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          old_ids=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/artifacts" \
+            --jq ".artifacts[] | select(.expired == false and .workflow_run.id != ${GITHUB_RUN_ID} and (.name == \"zapfast-linux-x86_64\" or .name == \"zapfast-windows-x86_64\")) | .id")
+          for id in $old_ids; do
+            echo "Deleting old artifact $id"
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}"
+          done
