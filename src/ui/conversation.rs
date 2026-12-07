@@ -11244,6 +11244,9 @@ fn sticker_sound(
     if !ui.is_rect_visible(picture) {
         return;
     }
+    if view.player.current() == Some(message.id.as_str()) {
+        crate::app::App::note_sticker_sound_visible(ui.ctx());
+    }
     let state = view.player.status(&message.id).state;
     let id = bubble_id(&view.chat.id, &message.id).with("sticker-sound");
     if sound_badge(ui, id, picture, state, audio, view.locale).clicked() {

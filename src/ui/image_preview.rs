@@ -1650,6 +1650,9 @@ fn sticker_sound_badge(ui: &mut egui::Ui, app: &mut App, message: &str, rect: eg
     else {
         return;
     };
+    if app.player.current() == Some(message) {
+        crate::app::App::note_sticker_sound_visible(ui.ctx());
+    }
     let state = app.player.status(message).state;
     let id = sticker_modal_id().with("sound");
     let badge = super::conversation::sound_badge(ui, id, rect, state, audio, app.locale);

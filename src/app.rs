@@ -7409,6 +7409,7 @@ impl App {
         }
         self.reset_notification_throttle(&id);
         if self.open_chat.as_deref() != Some(id.as_str()) {
+            self.stop_sticker_sound();
             self.invalidate_composer_undo();
             self.reaction_target = None;
             self.reaction_anchor = None;
@@ -12849,6 +12850,54 @@ impl App {
         }
     }
 
+    fn sticker_sound_visible_id() -> egui::Id {
+        egui::Id::unique("sticker-sound-visible")
+    }
+
+    /// Marks the currently playing audio sticker as visible during this frame
+    /// (in the conversation viewport or in the large sticker preview).
+    pub(crate) fn note_sticker_sound_visible(ctx: &egui::Context) {
+        ctx.data_mut(|data| data.insert_temp(Self::sticker_sound_visible_id(), true));
+    }
+
+    fn reset_sticker_sound_visibility(&self, ctx: &egui::Context) {
+        ctx.data_mut(|data| data.insert_temp(Self::sticker_sound_visible_id(), false));
+    }
+
+    /// Whether the player currently holds an audio sticker sound.
+    fn is_playing_sticker_sound(&self) -> bool {
+        self.player
+            .current()
+            .is_some_and(|message| self.voice_is_sticker(message))
+    }
+
+    /// Stops any playing audio sticker sound (and cancels pending downloads)
+    /// while leaving regular voice messages untouched.
+    pub(crate) fn stop_sticker_sound(&mut self) {
+        self.cancel_sticker_sound();
+        if self.is_playing_sticker_sound() {
+            self.player.stop();
+            self.voice_chat = None;
+            self.voice_clip_chat = None;
+            self.voice_wanted = None;
+        }
+    }
+
+    /// Stops a playing audio sticker if neither its chat bubble nor its large
+    /// preview was visible during this frame (e.g. scrolled away, switched
+    /// chats, closed chat, or navigated to another tab).
+    fn stop_hidden_sticker_sound(&mut self, ctx: &egui::Context) {
+        if !self.is_playing_sticker_sound() {
+            return;
+        }
+        let visible = ctx
+            .data(|data| data.get_temp::<bool>(Self::sticker_sound_visible_id()))
+            .unwrap_or(false);
+        if !visible {
+            self.stop_sticker_sound();
+        }
+    }
+
     /// Whether `message`, in the player's chat, is an audio sticker.
     fn voice_is_sticker(&self, message: &str) -> bool {
         self.voice_clip_chat
@@ -13386,7 +13435,9 @@ impl App {
             }
         }
         self.refresh_all_unread();
+        self.reset_sticker_sound_visibility(ctx);
         crate::ui::show(self, ui);
+        self.stop_hidden_sticker_sound(ctx);
         self.apply_actions(ctx);
         // After the view and its actions, so a change this frame starts the
         // pause from now. Nobody types behind the lock screen.
@@ -28832,6 +28883,59 @@ mod tests {
             crate::audio::State::Paused,
         );
         assert!(matches!(action, Action::SeekVoice { fraction, .. } if fraction == 0.0));
+    }
+
+    #[test]
+    fn switching_chats_stops_audio_sticker_but_keeps_voice_message() {
+        let mut app = app();
+        let (first, second) = ("1@s.whatsapp.net", "2@s.whatsapp.net");
+        app.chats.push(Chat::new(first.into(), "Ada".into()));
+        app.chats.push(Chat::new(second.into(), "Bob".into()));
+        app.open_chat(first.into());
+        app.conversations.entry(first.into()).or_default().messages = vec![
+            audio_sticker(first, "sticker", Some("/sound.ogg")),
+            message(first, "voice", 2),
+        ];
+
+        // Audio sticker stops immediately when switching to another chat.
+        app.voice_chat = Some(first.into());
+        app.voice_clip_chat = Some(first.into());
+        app.player.hold_paused("sticker");
+        app.open_chat(second.into());
+        assert_eq!(app.player.current(), None);
+
+        // Normal voice message keeps playing when switching chats.
+        app.open_chat(first.into());
+        app.voice_chat = Some(first.into());
+        app.voice_clip_chat = Some(first.into());
+        app.player.hold_paused("voice");
+        app.open_chat(second.into());
+        assert_eq!(app.player.current(), Some("voice"));
+    }
+
+    #[test]
+    fn hidden_audio_sticker_stops_while_visible_one_keeps_playing() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let chat = "1@s.whatsapp.net";
+        app.chats.push(Chat::new(chat.into(), "Ada".into()));
+        app.open_chat(chat.into());
+        app.conversations.entry(chat.into()).or_default().messages =
+            vec![audio_sticker(chat, "sticker", Some("/sound.ogg"))];
+        app.voice_chat = Some(chat.into());
+        app.voice_clip_chat = Some(chat.into());
+        app.player.hold_paused("sticker");
+
+        // When marked visible during the frame, playback survives.
+        app.reset_sticker_sound_visibility(&ctx);
+        App::note_sticker_sound_visible(&ctx);
+        app.stop_hidden_sticker_sound(&ctx);
+        assert_eq!(app.player.current(), Some("sticker"));
+
+        // When not visible (scrolled off-screen / another page), playback stops.
+        app.reset_sticker_sound_visibility(&ctx);
+        app.stop_hidden_sticker_sound(&ctx);
+        assert_eq!(app.player.current(), None);
     }
 
     #[test]
