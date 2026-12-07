@@ -1417,6 +1417,7 @@ pub async fn run(
         recent_hashes: HashMap::new(),
         emoji_cache: HashMap::new(),
         favorite_fetches: HashSet::new(),
+        favorite_audio_fetches: HashSet::new(),
         sticker_pace: Default::default(),
         sticker_failed: HashSet::new(),
         sticker_download_failed: HashSet::new(),
@@ -2102,6 +2103,8 @@ struct Worker {
     emoji_cache: HashMap<PathBuf, EmojiStamp>,
     /// Favorite stickers being fetched from the phone's list, by hash.
     favorite_fetches: HashSet<String>,
+    /// Favorite audio sticker sounds being fetched from the archive's references.
+    favorite_audio_fetches: HashSet<String>,
     /// Favorites waiting for their turn, and the pause the server asked for.
     sticker_pace: sticker_pace::Pace,
     /// Recent stickers whose download failed this session, not asked again.
@@ -9387,6 +9390,9 @@ impl Worker {
             } => self.favorite_pushed(&hash, updated_at, result),
             Command::FavoritesPushed => self.favorites_pushed(),
             Command::FavoriteFetched { hash, result } => self.favorite_fetched(&hash, result),
+            Command::FavoriteAudioFetched { hash, result } => {
+                self.favorite_audio_fetched(&hash, result)
+            }
             Command::FavoritesRecovered { complete } => self.favorites_recovered(complete),
             Command::FirstNamesRecovered { complete } => self.first_names_recovered(complete),
             Command::BotNames {
@@ -12360,7 +12366,7 @@ impl Worker {
         // strip quote chains and secrets, and retain reusable media metadata.
         // Our own words are not marked forwarded, as on the phone, unless
         // they were a forward to begin with.
-        let own = source.from_me && !original.get_base_message().is_forwarded();
+        let own = source.from_me && !forwarded_of(original.get_base_message());
         let (mut message, expiration) =
             outgoing_forward(&original, self.ephemeral_expiration(to_chat), own);
         // The forward goes without the people it mentions, so nobody is
@@ -14414,6 +14420,35 @@ impl Worker {
         });
     }
 
+    /// Resolves an optional audio track for an outgoing sticker from its
+    /// `.ogg` sidecar, saved favorites directory, or local message archive.
+    fn resolve_outbound_sticker_audio(&self, path: &Path) -> Option<OutboundStickerAudio> {
+        if let Some(sidecar) =
+            super::sticker_store::audio_sidecar_path(path).filter(|p| p.is_file())
+        {
+            return Some(OutboundStickerAudio::File(sidecar));
+        }
+        let hash = self.recent_hashes.get(path).cloned().or_else(|| {
+            std::fs::read(path)
+                .ok()
+                .map(|bytes| super::sticker_store::content_hash(&bytes))
+        })?;
+        let saved_audio = super::sticker_store::audio_path(&self.dirs.saved_sticker_dir(), &hash);
+        if saved_audio.is_file() {
+            return Some(OutboundStickerAudio::File(saved_audio));
+        }
+        let (cached, audio_msg) = self.archived_sticker_audio(&hash)?;
+        if let Some(cached) = cached {
+            return Some(OutboundStickerAudio::File(cached));
+        }
+        let has_path = audio_msg
+            .direct_path
+            .as_deref()
+            .is_some_and(|direct| !direct.is_empty());
+        (has_path && !attachment_is_too_large(audio_msg.file_length))
+            .then_some(OutboundStickerAudio::Download(Box::new(audio_msg)))
+    }
+
     /// Dispatches a sticker with its explicit quote and returns both on refusal.
     fn send_sticker(
         &mut self,
@@ -14436,14 +14471,65 @@ impl Worker {
         let dir = self.dirs.media_cache_dir();
         let me = self.me();
         let locale = self.locale;
+        let audio_source = self.resolve_outbound_sticker_audio(&path);
 
         tokio::spawn(async move {
             let outcome = async {
                 let bytes = tokio::fs::read(&path)
                     .await
                     .map_err(|error| error.to_string())?;
-                let prepared = prepare_sticker(&client, bytes).await?;
-                quoted_outbound(&client, &chat, &me, &dir, prepared, None, Vec::new(), quote).await
+                let audio_bytes = match audio_source {
+                    Some(OutboundStickerAudio::File(audio_path)) => tokio::fs::read(&audio_path)
+                        .await
+                        .ok()
+                        .filter(|audio| !audio.is_empty()),
+                    Some(OutboundStickerAudio::Download(audio_msg)) => {
+                        let tmp =
+                            dir.join(format!("sticker-audio-send-{}.ogg", rand::random::<u64>()));
+                        let fetched = download_attachment(
+                            &client,
+                            &*audio_msg,
+                            &dir,
+                            &tmp,
+                            ATTACHMENT_DOWNLOAD_LIMIT,
+                        )
+                        .await;
+                        match fetched {
+                            Ok(fetched_path) => {
+                                let loaded = tokio::fs::read(&fetched_path)
+                                    .await
+                                    .ok()
+                                    .filter(|audio| !audio.is_empty());
+                                let _ = tokio::fs::remove_file(&fetched_path).await;
+                                loaded
+                            }
+                            Err(error) => {
+                                log::debug!(
+                                    "could not fetch audio track for outgoing sticker: {error}"
+                                );
+                                None
+                            }
+                        }
+                    }
+                    None => None,
+                };
+                let prepared = prepare_sticker(&client, bytes, audio_bytes.clone()).await?;
+                let (mut row, raw) =
+                    quoted_outbound(&client, &chat, &me, &dir, prepared, None, Vec::new(), quote)
+                        .await?;
+                if let Some(audio_bytes) = audio_bytes {
+                    let audio_path =
+                        media_path(&dir, &chat, &format!("{}-audio", row.id), "audio/ogg", None);
+                    if tokio::fs::write(&audio_path, &audio_bytes).await.is_ok()
+                        && let Content::Sticker {
+                            audio: Some(sound), ..
+                        } = &mut row.content
+                    {
+                        sound.path = Some(audio_path);
+                        sound.state = crate::model::MediaState::Idle;
+                    }
+                }
+                Ok::<_, String>((row, raw))
             }
             .await;
             match outcome {
@@ -14764,6 +14850,25 @@ fn outgoing_forward(
     own: bool,
 ) -> (wa::Message, Option<u32>) {
     let mut message = original.get_base_message().prepare_for_forward();
+    // whatsapp-rust's prepare_for_forward does not descend into wrapped
+    // stickers (audio_sticker_message / lottie_sticker_message), so strip
+    // reply/mention context and update forwarding metadata on them here.
+    if let Some(sticker) = wrapped_sticker_of_mut(&mut message) {
+        let mut context = sticker.context_info.take().unwrap_or_default();
+        context.stanza_id = None;
+        context.participant = None;
+        context.quoted_message = MessageField::none();
+        context.mentioned_jid.clear();
+        context.group_mentions.clear();
+        context.disappearing_mode = MessageField::none();
+        let next = context
+            .forwarding_score
+            .unwrap_or(0)
+            .saturating_add(u32::from(context.is_forwarded.unwrap_or(false)));
+        context.forwarding_score = Some(if next >= 5 { 127 } else { next });
+        context.is_forwarded = Some(true);
+        sticker.context_info = MessageField::some(context);
+    }
     if let Some(mut context) = context_of(&message).cloned() {
         // A forward belongs to the destination chat. The library retains the
         // source timer, including when the destination has no timer at all.
@@ -14777,7 +14882,7 @@ fn outgoing_forward(
             context.is_forwarded = None;
             context.forwarding_score = None;
         }
-        message.set_context_info(context);
+        set_message_context_info(&mut message, context);
     }
     let expiration = apply_ephemeral_expiration(&mut message, expiration);
     (message, expiration)
@@ -14839,9 +14944,14 @@ fn spell_out_content(content: &mut Content, names: &[(String, String)]) {
 
 fn apply_ephemeral_expiration(message: &mut wa::Message, expiration: Option<u32>) -> Option<u32> {
     let expiration = expiration.filter(|expiration| *expiration > 0)?;
-    message
-        .set_ephemeral_expiration(expiration)
-        .then_some(expiration)
+    if message.set_ephemeral_expiration(expiration) {
+        return Some(expiration);
+    }
+    if let Some(sticker) = wrapped_sticker_of_mut(message) {
+        sticker.context_info.get_or_insert_default().expiration = Some(expiration);
+        return Some(expiration);
+    }
+    None
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -15558,6 +15668,37 @@ fn sticker_of(base: &wa::Message) -> Option<&wa::message::StickerMessage> {
                     .as_option()
             })
     })
+}
+
+/// Mutable access to a wrapped sticker's inner `StickerMessage`
+/// (`lottie_sticker_message` or `audio_sticker_message`).
+fn wrapped_sticker_of_mut(base: &mut wa::Message) -> Option<&mut wa::message::StickerMessage> {
+    [
+        &mut base.lottie_sticker_message,
+        &mut base.audio_sticker_message,
+    ]
+    .into_iter()
+    .find_map(|wrapper| {
+        wrapper
+            .as_option_mut()?
+            .message
+            .as_option_mut()?
+            .sticker_message
+            .as_option_mut()
+    })
+}
+
+/// Sets `context_info` on `message`, including wrapped stickers that
+/// `whatsapp-rust`'s `set_context_info` does not descend into yet.
+fn set_message_context_info(message: &mut wa::Message, context: wa::ContextInfo) -> bool {
+    if message.set_context_info(context.clone()) {
+        return true;
+    }
+    if let Some(sticker) = wrapped_sticker_of_mut(message) {
+        sticker.context_info = MessageField::some(context);
+        return true;
+    }
+    false
 }
 
 /// The sound an audio sticker carries.
@@ -16454,8 +16595,44 @@ async fn prepare_document(
     })
 }
 
-/// Uploads a WebP sticker and builds its message without a library builder.
-async fn prepare_sticker(client: &Client, bytes: Vec<u8>) -> Result<Prepared, String> {
+/// Source for an outgoing audio sticker's `.ogg` sound track.
+enum OutboundStickerAudio {
+    File(PathBuf),
+    Download(Box<wa::message::AudioMessage>),
+}
+
+/// Wraps a `StickerMessage` (with optional attached `AudioMessage`) into its
+/// protocol `wa::Message`: plain `sticker_message` when silent, or
+/// `audio_sticker_message` when carrying sound.
+fn wrap_sticker_message(
+    mut sticker: wa::message::StickerMessage,
+    audio: Option<wa::message::AudioMessage>,
+) -> wa::Message {
+    if let Some(audio) = audio {
+        sticker.audio = Some(wa::message::sticker_message::Audio::AudioMessage(Box::new(
+            audio,
+        )));
+        let mut inner = wa::Message::default();
+        inner.sticker_message = MessageField::some(sticker);
+        let mut wrapper = wa::message::FutureProofMessage::default();
+        wrapper.message = MessageField::some(inner);
+        let mut proto = wa::Message::default();
+        proto.audio_sticker_message = MessageField::some(wrapper);
+        proto
+    } else {
+        let mut proto = wa::Message::default();
+        proto.sticker_message = MessageField::some(sticker);
+        proto
+    }
+}
+
+/// Uploads a WebP sticker (and optional Ogg/Opus sound track) and builds its
+/// message without a library builder.
+async fn prepare_sticker(
+    client: &Client,
+    bytes: Vec<u8>,
+    audio_bytes: Option<Vec<u8>>,
+) -> Result<Prepared, String> {
     let (animated, width, height) = tokio::task::spawn_blocking({
         let bytes = bytes.clone();
         move || {
@@ -16472,25 +16649,57 @@ async fn prepare_sticker(client: &Client, bytes: Vec<u8>) -> Result<Prepared, St
         .upload(bytes.clone(), MediaType::Sticker, UploadOptions::default())
         .await
         .map_err(|error| error.to_string())?;
-    let message = {
-        let mut proto = wa::Message::default();
-        proto.sticker_message = MessageField::some({
-            let mut proto = wa::message::StickerMessage::default();
-            proto.url = Some(upload.url);
-            proto.direct_path = Some(upload.direct_path);
-            proto.media_key = Some(upload.media_key.to_vec());
-            proto.file_enc_sha256 = Some(upload.file_enc_sha256.to_vec());
-            proto.file_sha256 = Some(upload.file_sha256.to_vec());
-            proto.file_length = Some(upload.file_length);
-            proto.mimetype = Some("image/webp".to_owned());
-            proto.media_key_timestamp = Some(upload.media_key_timestamp);
-            proto.is_animated = Some(animated);
-            proto.width = Some(width);
-            proto.height = Some(height);
-            proto
-        });
-        proto
+    let mut sticker = wa::message::StickerMessage::default();
+    sticker.url = Some(upload.url);
+    sticker.direct_path = Some(upload.direct_path);
+    sticker.media_key = Some(upload.media_key.to_vec());
+    sticker.file_enc_sha256 = Some(upload.file_enc_sha256.to_vec());
+    sticker.file_sha256 = Some(upload.file_sha256.to_vec());
+    sticker.file_length = Some(upload.file_length);
+    sticker.mimetype = Some("image/webp".to_owned());
+    sticker.media_key_timestamp = Some(upload.media_key_timestamp);
+    sticker.is_animated = Some(animated);
+    sticker.width = Some(width);
+    sticker.height = Some(height);
+
+    let audio_proto = if let Some(audio_bytes) = audio_bytes {
+        let seconds = tokio::task::spawn_blocking({
+            let audio_bytes = audio_bytes.clone();
+            move || {
+                crate::voice::decode(&audio_bytes)
+                    .ok()
+                    .filter(|samples| !samples.is_empty())
+                    .map(|samples| {
+                        ((samples.len() as f64 / f64::from(crate::voice::RATE)).round() as u32)
+                            .max(1)
+                    })
+            }
+        })
+        .await
+        .ok()
+        .flatten();
+        let audio_upload = client
+            .upload(audio_bytes, MediaType::Audio, UploadOptions::default())
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut audio = wa::message::AudioMessage::default();
+        audio.url = Some(audio_upload.url);
+        audio.direct_path = Some(audio_upload.direct_path);
+        audio.media_key = Some(audio_upload.media_key.to_vec());
+        audio.file_enc_sha256 = Some(audio_upload.file_enc_sha256.to_vec());
+        audio.file_sha256 = Some(audio_upload.file_sha256.to_vec());
+        audio.file_length = Some(audio_upload.file_length);
+        audio.media_key_timestamp = Some(audio_upload.media_key_timestamp);
+        audio.mimetype = Some("audio/ogg; codecs=opus".to_owned());
+        audio.ptt = Some(false);
+        audio.seconds = seconds;
+        Some(audio)
+    } else {
+        None
     };
+
+    let has_audio = audio_proto.is_some();
+    let message = wrap_sticker_message(sticker, audio_proto);
     Ok(Prepared {
         message,
         content: Content::Sticker {
@@ -16501,7 +16710,7 @@ async fn prepare_sticker(client: &Client, bytes: Vec<u8>) -> Result<Prepared, St
                 Some(height),
             ),
             animated,
-            audio: None,
+            audio: has_audio.then(crate::model::Motion::default),
         },
         thumbnail: None,
         bytes,
@@ -16795,7 +17004,7 @@ fn attach_quote(
     let Some((context, shown)) = quote else {
         return Ok(None);
     };
-    if !message.set_context_info(context) {
+    if !set_message_context_info(message, context) {
         return Err("Could not attach the reply context".to_owned());
     }
     Ok(Some(shown))
@@ -16817,7 +17026,7 @@ fn add_mentions(message: &mut wa::Message, mentions: &[String]) {
     if mention_all {
         context.non_jid_mentions = Some(crate::mentions::with_flag(context.non_jid_mentions));
     }
-    message.set_context_info(context);
+    set_message_context_info(message, context);
 }
 
 /// Marks a prepared photo for WhatsApp's view-once send path. The protocol
@@ -23779,6 +23988,7 @@ mod receipt_tests {
             recent_hashes: HashMap::new(),
             emoji_cache: HashMap::new(),
             favorite_fetches: HashSet::new(),
+            favorite_audio_fetches: HashSet::new(),
             sticker_pace: Default::default(),
             sticker_failed: HashSet::new(),
             sticker_download_failed: HashSet::new(),
@@ -31681,6 +31891,102 @@ mod lottie_sticker_tests {
         ));
         let sound = sticker_audio_of(message.get_base_message()).expect("sound");
         assert_eq!(sound.mimetype.as_deref(), Some("audio/ogg; codecs=opus"));
+    }
+
+    #[test]
+    fn forwarding_an_audio_sticker_preserves_its_sound_and_updates_context() {
+        let mut audio = wa::message::AudioMessage::default();
+        audio.mimetype = Some("audio/ogg; codecs=opus".to_owned());
+        audio.direct_path = Some("/v/t62.7117-24/sound.enc".to_owned());
+        let mut source_context = wa::ContextInfo::default();
+        source_context.stanza_id = Some("old-quote".to_owned());
+        source_context.expiration = Some(86_400);
+        source_context.is_forwarded = Some(true);
+        source_context.forwarding_score = Some(2);
+        let mut sticker = wa::message::StickerMessage::default();
+        sticker.mimetype = Some("image/webp".to_owned());
+        sticker.context_info = MessageField::some(source_context);
+        sticker.audio = Some(wa::message::sticker_message::Audio::AudioMessage(Box::new(
+            audio,
+        )));
+        let mut nested = wa::Message::default();
+        nested.sticker_message = MessageField::some(sticker);
+        let mut wrapper = wa::message::FutureProofMessage::default();
+        wrapper.message = MessageField::some(nested);
+        let mut original = wa::Message::default();
+        original.audio_sticker_message = MessageField::some(wrapper);
+
+        let (forwarded, expiration) = outgoing_forward(&original, Some(3600), false);
+        assert_eq!(expiration, Some(3600));
+        let sound = sticker_audio_of(&forwarded).expect("sound kept on forward");
+        assert_eq!(
+            sound.direct_path.as_deref(),
+            Some("/v/t62.7117-24/sound.enc")
+        );
+        let ctx = context_of(&forwarded).expect("forward context");
+        assert!(ctx.stanza_id.is_none(), "quote chain stripped");
+        assert_eq!(ctx.is_forwarded, Some(true));
+        assert_eq!(ctx.forwarding_score, Some(3));
+        assert_eq!(ctx.expiration, Some(3600));
+    }
+
+    #[test]
+    fn attaching_a_quote_to_an_audio_sticker_succeeds() {
+        let mut audio = wa::message::AudioMessage::default();
+        audio.mimetype = Some("audio/ogg; codecs=opus".to_owned());
+        let mut sticker = wa::message::StickerMessage::default();
+        sticker.mimetype = Some("image/webp".to_owned());
+        sticker.audio = Some(wa::message::sticker_message::Audio::AudioMessage(Box::new(
+            audio,
+        )));
+        let mut nested = wa::Message::default();
+        nested.sticker_message = MessageField::some(sticker);
+        let mut wrapper = wa::message::FutureProofMessage::default();
+        wrapper.message = MessageField::some(nested);
+        let mut message = wa::Message::default();
+        message.audio_sticker_message = MessageField::some(wrapper);
+
+        let mut context = wa::ContextInfo::default();
+        context.stanza_id = Some("reply-to-1".to_owned());
+        let shown = Quoted {
+            chat: None,
+            id: "reply-to-1".to_owned(),
+            sender: "Alice".to_owned(),
+            sender_name: None,
+            summary: "Hello".to_owned(),
+            labelled: None,
+            mentions: Vec::new(),
+        };
+        let attached = attach_quote(&mut message, Some((context, shown.clone())))
+            .expect("quote attaches to audio sticker");
+        assert_eq!(attached, Some(shown));
+        assert_eq!(
+            context_of(&message).and_then(|ctx| ctx.stanza_id.as_deref()),
+            Some("reply-to-1")
+        );
+    }
+
+    #[test]
+    fn wrap_sticker_message_wraps_audio_stickers_for_sending() {
+        let mut sticker = wa::message::StickerMessage::default();
+        sticker.mimetype = Some("image/webp".to_owned());
+        let plain = wrap_sticker_message(sticker.clone(), None);
+        assert!(plain.sticker_message.is_set());
+        assert!(plain.audio_sticker_message.is_unset());
+        assert!(sticker_audio_of(&plain).is_none());
+
+        let mut audio = wa::message::AudioMessage::default();
+        audio.mimetype = Some("audio/ogg; codecs=opus".to_owned());
+        audio.seconds = Some(3);
+        let with_sound = wrap_sticker_message(sticker, Some(audio));
+        assert!(with_sound.sticker_message.is_unset());
+        assert!(with_sound.audio_sticker_message.is_set());
+        let parsed = sticker_audio_of(&with_sound).expect("audio attached");
+        assert_eq!(parsed.seconds, Some(3));
+        assert!(matches!(
+            classify(&with_sound),
+            Some(Content::Sticker { audio: Some(_), .. })
+        ));
     }
 
     #[test]

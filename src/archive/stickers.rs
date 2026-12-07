@@ -148,6 +148,34 @@ impl Archive {
         rows.collect()
     }
 
+    /// Audio sticker messages (stored content JSON and raw protobuf), newest
+    /// first, so favorites and outgoing sends can locate a sticker's sound.
+    pub fn audio_sticker_messages(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<(crate::model::Content, Vec<u8>)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT content, raw FROM messages
+             WHERE json_extract(content, '$.kind') = 'sticker'
+               AND json_extract(content, '$.audio') IS NOT NULL
+               AND raw IS NOT NULL
+             ORDER BY timestamp DESC LIMIT ?1",
+        )?;
+        let rows = statement.query_map(params![limit as i64], |row| {
+            let content: String = row.get(0)?;
+            let raw: Vec<u8> = row.get(1)?;
+            Ok((content, raw))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (json, raw) = row?;
+            if let Ok(content) = serde_json::from_str::<crate::model::Content>(&json) {
+                out.push((content, raw));
+            }
+        }
+        Ok(out)
+    }
+
     /// Marks a change as delivered to the phone, unless a newer one replaced
     /// it meanwhile, and keeps the references it was sent with.
     pub fn favorite_sticker_pushed(

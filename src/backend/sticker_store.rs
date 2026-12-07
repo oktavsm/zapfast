@@ -151,11 +151,15 @@ pub fn set_member(pack: &Path, sticker: &Path, member: bool) -> Result<(), Strin
         .filter(|manifest| manifest.local)
         .ok_or("Only packs made in ZapFast can change")?;
     let bytes = std::fs::read(sticker).map_err(|error| error.to_string())?;
-    let file = format!("{}.webp", content_hash(&bytes));
+    let hash = content_hash(&bytes);
+    let file = format!("{hash}.webp");
     let target = pack.join(&file);
     if member {
         if !target.exists() {
             std::fs::write(&target, &bytes).map_err(|error| error.to_string())?;
+        }
+        if let Some(sidecar) = audio_sidecar_path(sticker).filter(|p| p.is_file()) {
+            let _ = save_audio(pack, &hash, &sidecar);
         }
         if !manifest.stickers.contains(&file) {
             manifest.stickers.push(file);
@@ -164,6 +168,7 @@ pub fn set_member(pack: &Path, sticker: &Path, member: bool) -> Result<(), Strin
         if target.exists() {
             std::fs::remove_file(&target).map_err(|error| error.to_string())?;
         }
+        remove_audio(pack, &hash);
         manifest.stickers.retain(|listed| *listed != file);
     }
     write_manifest(pack, &manifest)
@@ -195,6 +200,35 @@ pub fn save(dir: &Path, path: &Path) -> Result<String, String> {
         std::fs::write(&target, &bytes).map_err(|error| error.to_string())?;
     }
     Ok(hash)
+}
+
+/// The `.ogg` sound sidecar path sitting beside a `.webp` sticker file.
+pub fn audio_sidecar_path(sticker_path: &Path) -> Option<PathBuf> {
+    is_webp(sticker_path).then(|| sticker_path.with_extension("ogg"))
+}
+
+/// The `.ogg` sound sidecar path for a sticker hash under `dir`.
+pub fn audio_path(dir: &Path, hash: &str) -> PathBuf {
+    dir.join(format!("{hash}.ogg"))
+}
+
+/// Copies an audio sticker's sound file next to its saved `.webp` copy.
+pub fn save_audio(dir: &Path, hash: &str, source: &Path) -> Result<PathBuf, String> {
+    let bytes = std::fs::read(source).map_err(|error| error.to_string())?;
+    if bytes.is_empty() {
+        return Err("Audio sticker sound file is empty".to_owned());
+    }
+    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    let target = audio_path(dir, hash);
+    if !target.exists() {
+        std::fs::write(&target, &bytes).map_err(|error| error.to_string())?;
+    }
+    Ok(target)
+}
+
+/// Removes a saved audio sticker's `.ogg` sidecar if one exists.
+pub fn remove_audio(dir: &Path, hash: &str) {
+    let _ = std::fs::remove_file(audio_path(dir, hash));
 }
 
 #[cfg(test)]
@@ -289,5 +323,32 @@ mod tests {
         save(&saved_dir, &source).expect("saves");
         save(&saved_dir, &source).expect("saves");
         assert_eq!(saved(&saved_dir).len(), 1);
+    }
+
+    #[test]
+    fn audio_sidecar_stays_out_of_webp_listings_and_follows_local_packs() {
+        let root = tempfile::tempdir().expect("temp");
+        let cache = root.path().join("cache");
+        let source = sticker(&cache, "a.webp", b"sticker-webp");
+        let sound = sticker(&cache, "a-sound.ogg", b"OggS-audio");
+        let saved_dir = root.path().join("saved");
+        let hash = save(&saved_dir, &source).expect("saves webp");
+        let sidecar = save_audio(&saved_dir, &hash, &sound).expect("saves ogg");
+        assert_eq!(saved(&saved_dir).len(), 1, "sidecar is not listed as webp");
+        assert_eq!(
+            audio_sidecar_path(&saved_dir.join(format!("{hash}.webp"))),
+            Some(sidecar.clone())
+        );
+
+        let packs_root = root.path().join("packs");
+        let pack = create_local_pack(&packs_root, "Sounds", 10).expect("creates pack");
+        let saved_webp = saved_dir.join(format!("{hash}.webp"));
+        set_member(&pack, &saved_webp, true).expect("adds to pack");
+        assert!(audio_path(&pack, &hash).is_file(), "sidecar copied to pack");
+        set_member(&pack, &saved_webp, false).expect("removes from pack");
+        assert!(!audio_path(&pack, &hash).exists(), "sidecar removed");
+
+        remove_audio(&saved_dir, &hash);
+        assert!(!sidecar.exists());
     }
 }

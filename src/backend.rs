@@ -715,6 +715,11 @@ pub enum Command {
         hash: String,
         result: Result<PathBuf, String>,
     },
+    /// Internal: a favorite audio sticker's sound finished downloading.
+    FavoriteAudioFetched {
+        hash: String,
+        result: Result<PathBuf, String>,
+    },
     /// Takes a sticker out of Recent here and on the phone.
     RemoveRecentSticker {
         path: PathBuf,
@@ -1817,6 +1822,7 @@ pub enum Event {
         recent: Vec<PathBuf>,
         received: Vec<PathBuf>,
         emojis: std::collections::HashMap<PathBuf, Vec<String>>,
+        audio: std::collections::HashSet<PathBuf>,
     },
     Media {
         card: Option<usize>,

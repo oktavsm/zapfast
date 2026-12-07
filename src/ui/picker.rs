@@ -1463,6 +1463,7 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         locale,
         animate: app.window_focused,
         local: &local,
+        audio: &app.sticker_audio,
     };
     let mut choices = StickerChoices::default();
     let mut delete_pack = None;
@@ -1824,6 +1825,8 @@ struct GridContext<'a> {
     animate: bool,
     /// Local packs a sticker can be filed into.
     local: &'a [StickerPack],
+    /// Sticker paths that carry an audio track.
+    audio: &'a std::collections::HashSet<PathBuf>,
 }
 
 /// Sticker tiles. Click sends; right-click saves, removes, or files the tile
@@ -1852,7 +1855,15 @@ fn sticker_grid(
                     ui.ctx()
                         .data_mut(|data| data.insert_temp(first_tile_id(), rect));
                 }
-                paint_tile(ui, palette, path, rect, response.hovered(), animate);
+                paint_tile(
+                    ui,
+                    palette,
+                    path,
+                    rect,
+                    response.hovered(),
+                    animate,
+                    grid.audio.contains(path),
+                );
                 fastframe_ui::Menu::new().show_context(&response, |ui| {
                     // Lottie is receive-only; picker send/favorite/pack
                     // actions currently assume raw WebP bytes.
@@ -1906,6 +1917,7 @@ fn paint_tile(
     rect: Rect,
     hovered: bool,
     animate: bool,
+    has_audio: bool,
 ) {
     if !ui.is_rect_visible(rect) {
         return;
@@ -1939,6 +1951,12 @@ fn paint_tile(
             sticker_picture(ui, path, shown);
         }
     }
+    if has_audio {
+        let badge = Rect::from_min_size(shown.min + vec2(2.0, 2.0), Vec2::splat(18.0));
+        ui.painter()
+            .circle_filled(badge.center(), 9.0, egui::Color32::from_black_alpha(150));
+        theme::paint_icon(ui, Icon::Volume2, badge, 10.0, egui::Color32::WHITE);
+    }
 }
 
 /// Sticker tiles to look at, as in a shared pack before adding it.
@@ -1956,7 +1974,7 @@ pub fn sticker_preview_grid(
         ui.horizontal(|ui| {
             for path in row {
                 let (rect, response) = ui.allocate_exact_size(Vec2::splat(cell), Sense::hover());
-                paint_tile(ui, palette, path, rect, response.hovered(), animate);
+                paint_tile(ui, palette, path, rect, response.hovered(), animate, false);
             }
         });
     }

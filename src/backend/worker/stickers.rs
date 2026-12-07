@@ -313,13 +313,22 @@ fn archived_hash(sticker: &crate::archive::ArchivedSticker) -> String {
         .and_then(|raw| wa::Message::decode_from_slice(raw).ok())
         .and_then(|message| {
             let base = message.get_base_message();
-            let sticker = base.sticker_message.as_option()?;
+            let sticker = sticker_of(base)?;
             sticker_hash(
                 sticker.file_sha256.as_deref(),
                 sticker.file_enc_sha256.as_deref(),
             )
         })
         .unwrap_or_else(|| sticker.path.display().to_string())
+}
+
+/// Whether an archived chat sticker message carries an audio track.
+fn archived_has_audio(sticker: &crate::archive::ArchivedSticker) -> bool {
+    sticker
+        .raw
+        .as_deref()
+        .and_then(|raw| wa::Message::decode_from_slice(raw).ok())
+        .is_some_and(|message| sticker_audio_of(message.get_base_message()).is_some())
 }
 
 impl Worker {
@@ -330,7 +339,9 @@ impl Worker {
     pub(super) fn emit_stickers(&mut self) {
         let removed = self.archive.removed_recent_stickers().unwrap_or_default();
         let hidden = |hash: &str, used: i64| removed.get(hash).is_some_and(|at| *at >= used);
+        let saved_dir = self.dirs.saved_sticker_dir();
         let mut seen = HashSet::new();
+        let mut audio = HashSet::new();
         let mut list: Vec<(i64, PathBuf, String)> = Vec::new();
         if let Ok(phone) = self.archive.phone_stickers() {
             for sticker in phone {
@@ -339,6 +350,10 @@ impl Worker {
                     && !hidden(&sticker.hash, sticker.last_used)
                     && seen.insert(sticker.hash.clone())
                 {
+                    if super::super::sticker_store::audio_path(&saved_dir, &sticker.hash).is_file()
+                    {
+                        audio.insert(path.clone());
+                    }
                     list.push((sticker.last_used, path, sticker.hash));
                 }
             }
@@ -347,7 +362,12 @@ impl Worker {
             Ok(rows) => {
                 for sticker in rows {
                     let hash = archived_hash(&sticker);
+                    let has_sound = archived_has_audio(&sticker)
+                        || super::super::sticker_store::audio_path(&saved_dir, &hash).is_file();
                     if !hidden(&hash, sticker.last_used) && seen.insert(hash.clone()) {
+                        if has_sound {
+                            audio.insert(sticker.path.clone());
+                        }
                         list.push((sticker.last_used, sticker.path, hash));
                     }
                 }
@@ -378,8 +398,16 @@ impl Worker {
                 Ok(rows) => rows
                     .into_iter()
                     .filter(|sticker| seen.insert(archived_hash(sticker)))
-                    .map(|sticker| sticker.path)
                     .take(RECEIVED_SHELF)
+                    .map(|sticker| {
+                        let hash = archived_hash(&sticker);
+                        if archived_has_audio(&sticker)
+                            || super::super::sticker_store::audio_path(&saved_dir, &hash).is_file()
+                        {
+                            audio.insert(sticker.path.clone());
+                        }
+                        sticker.path
+                    })
                     .collect(),
                 Err(error) => {
                     log::warn!("could not list received stickers: {error}");
@@ -387,6 +415,16 @@ impl Worker {
                 }
             }
         };
+        for path in favorites
+            .iter()
+            .chain(packs.iter().flat_map(|pack| &pack.stickers))
+        {
+            if super::super::sticker_store::audio_sidecar_path(path)
+                .is_some_and(|sidecar| sidecar.is_file())
+            {
+                audio.insert(path.clone());
+            }
+        }
         let listed: Vec<PathBuf> = favorites
             .iter()
             .chain(&recent)
@@ -401,6 +439,7 @@ impl Worker {
             recent,
             received,
             emojis,
+            audio,
         });
     }
 
@@ -466,7 +505,8 @@ impl Worker {
 
     /// Makes a sticker a favorite here and on the phone.
     pub(super) fn favorite_sticker(&mut self, path: &Path) {
-        let hash = match super::super::sticker_store::save(&self.dirs.saved_sticker_dir(), path) {
+        let dir = self.dirs.saved_sticker_dir();
+        let hash = match super::super::sticker_store::save(&dir, path) {
             Ok(hash) => hash,
             Err(error) => {
                 self.emit(Event::Error(
@@ -476,13 +516,20 @@ impl Worker {
                 return;
             }
         };
+        if let Some(sidecar) =
+            super::super::sticker_store::audio_sidecar_path(path).filter(|p| p.is_file())
+        {
+            let _ = super::super::sticker_store::save_audio(&dir, &hash, &sidecar);
+        }
+        self.ensure_favorite_audio(&hash);
         self.favorite_changed_here(hash, true);
     }
 
     /// Removes a favorite here and on the phone.
     pub(super) fn unfavorite_sticker(&mut self, path: &Path) {
         // Restrict deletion to files in the favorites directory.
-        if !path.starts_with(self.dirs.saved_sticker_dir()) {
+        let dir = self.dirs.saved_sticker_dir();
+        if !path.starts_with(&dir) {
             return;
         }
         let hash = std::fs::read(path)
@@ -490,6 +537,9 @@ impl Worker {
             .map(|bytes| super::super::sticker_store::content_hash(&bytes));
         if std::fs::remove_file(path).is_err() {
             return;
+        }
+        if let Some(hash) = &hash {
+            super::super::sticker_store::remove_audio(&dir, hash);
         }
         match hash {
             Some(hash) => self.favorite_changed_here(hash, false),
@@ -602,11 +652,150 @@ impl Worker {
             .into_iter()
             .filter_map(|raw| wa::Message::decode_from_slice(&raw).ok())
             .find_map(|message| {
-                let sticker = message.get_base_message().sticker_message.as_option()?;
+                let sticker = sticker_of(message.get_base_message())?;
                 let matches =
                     sticker_hash(sticker.file_sha256.as_deref(), None).as_deref() == Some(hash);
                 (matches && sticker.direct_path.is_some()).then(|| action_of_message(sticker))
             })
+    }
+
+    /// Cached sound file or downloadable `AudioMessage` for an audio sticker
+    /// seen in the local archive, matched by its `.webp` content hash.
+    pub(super) fn archived_sticker_audio(
+        &self,
+        hash: &str,
+    ) -> Option<(Option<PathBuf>, wa::message::AudioMessage)> {
+        let rows = self.archive.audio_sticker_messages(REFERENCE_SEARCH).ok()?;
+        let mut fallback: Option<wa::message::AudioMessage> = None;
+        for (content, raw) in rows {
+            let Ok(message) = wa::Message::decode_from_slice(&raw) else {
+                continue;
+            };
+            let base = message.get_base_message();
+            let Some(sticker) = sticker_of(base) else {
+                continue;
+            };
+            if sticker_hash(sticker.file_sha256.as_deref(), None).as_deref() != Some(hash) {
+                continue;
+            }
+            let Some(audio) = sticker_audio_of(base).cloned() else {
+                continue;
+            };
+            if let Some(cached) = content
+                .sticker_audio()
+                .and_then(|sound| sound.path.clone())
+                .filter(|path| path.is_file())
+            {
+                return Some((Some(cached), audio));
+            }
+            if fallback.is_none() {
+                fallback = Some(audio);
+            }
+        }
+        fallback.map(|audio| (None, audio))
+    }
+
+    /// Preserves or downloads the `.ogg` sidecar for a favorited audio sticker
+    /// whenever the archive knows its sound.
+    pub(super) fn ensure_favorite_audio(&mut self, hash: &str) {
+        let dir = self.dirs.saved_sticker_dir();
+        let target = super::super::sticker_store::audio_path(&dir, hash);
+        if target.is_file() || self.favorite_audio_fetches.contains(hash) {
+            return;
+        }
+        let Some((cached, audio)) = self.archived_sticker_audio(hash) else {
+            return;
+        };
+        if let Some(cached) = cached {
+            if super::super::sticker_store::save_audio(&dir, hash, &cached).is_ok() {
+                log::info!("favorite audio sticker sound copied from cache");
+            }
+            return;
+        }
+        let has_path = audio
+            .direct_path
+            .as_deref()
+            .is_some_and(|path| !path.is_empty());
+        if !has_path || attachment_is_too_large(audio.file_length) {
+            return;
+        }
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let hash = hash.to_owned();
+        self.favorite_audio_fetches.insert(hash.clone());
+        let commands = self.commands.clone();
+        tokio::spawn(async move {
+            let result =
+                download_attachment(&client, &audio, &dir, &target, ATTACHMENT_DOWNLOAD_LIMIT)
+                    .await;
+            let _ = commands.send(Command::FavoriteAudioFetched { hash, result });
+        });
+    }
+
+    /// Completes a background sound sidecar fetch for a favorited audio sticker.
+    pub(super) fn favorite_audio_fetched(&mut self, hash: &str, result: Result<PathBuf, String>) {
+        self.favorite_audio_fetches.remove(hash);
+        let dir = self.dirs.saved_sticker_dir();
+        match result {
+            Ok(path) => {
+                if dir.join(format!("{hash}.webp")).is_file() {
+                    log::info!("favorite audio sticker sound fetched");
+                    self.emit_stickers();
+                } else {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+            Err(error) => log::debug!(
+                "could not fetch favorite audio sticker sound: {}",
+                redacted(&error)
+            ),
+        }
+    }
+
+    /// Backfills missing `.ogg` sidecars for existing favorite stickers whose
+    /// hash matches an audio sticker in the archive (one scan).
+    fn backfill_favorite_audio(&mut self) {
+        let dir = self.dirs.saved_sticker_dir();
+        let need: HashSet<String> = super::super::sticker_store::saved(&dir)
+            .into_iter()
+            .filter_map(|path| Some(path.file_stem()?.to_string_lossy().into_owned()))
+            .filter(|hash| {
+                !super::super::sticker_store::audio_path(&dir, hash).is_file()
+                    && !self.favorite_audio_fetches.contains(hash)
+            })
+            .collect();
+        if need.is_empty() {
+            return;
+        }
+        let Ok(rows) = self.archive.audio_sticker_messages(REFERENCE_SEARCH) else {
+            return;
+        };
+        let mut matched: HashSet<String> = HashSet::new();
+        for (_, raw) in rows {
+            let Ok(message) = wa::Message::decode_from_slice(&raw) else {
+                continue;
+            };
+            let Some(sticker) = sticker_of(message.get_base_message()) else {
+                continue;
+            };
+            if let Some(hash) = sticker_hash(sticker.file_sha256.as_deref(), None)
+                && need.contains(&hash)
+            {
+                matched.insert(hash);
+            }
+        }
+        let mut copied_any = false;
+        for hash in matched {
+            let before = super::super::sticker_store::audio_path(&dir, &hash).is_file();
+            self.ensure_favorite_audio(&hash);
+            if !before && super::super::sticker_store::audio_path(&dir, &hash).is_file() {
+                copied_any = true;
+            }
+        }
+        if copied_any {
+            self.emit_stickers();
+        }
     }
 
     /// Records the phone's copy of a favorite change.
@@ -681,7 +870,9 @@ impl Worker {
             if favorite { "added" } else { "removed" }
         );
         if !favorite {
-            let path = self.dirs.saved_sticker_dir().join(format!("{hash}.webp"));
+            let dir = self.dirs.saved_sticker_dir();
+            let path = dir.join(format!("{hash}.webp"));
+            super::super::sticker_store::remove_audio(&dir, &hash);
             if std::fs::remove_file(&path).is_ok() {
                 self.emit_stickers();
             }
@@ -690,7 +881,9 @@ impl Worker {
         // Through the queue: a snapshot of the phone's favorites replays
         // every one of them here at once.
         let saved = self.dirs.saved_sticker_dir().join(format!("{hash}.webp"));
-        if !saved.exists() && !self.copy_local_favorite(&hash) {
+        if saved.exists() {
+            self.ensure_favorite_audio(&hash);
+        } else if !self.copy_local_favorite(&hash) {
             self.sticker_pace.push(hash);
             self.pump_favorite_stickers();
         }
@@ -759,6 +952,7 @@ impl Worker {
         match super::super::sticker_store::save(&self.dirs.saved_sticker_dir(), &source) {
             Ok(_) => {
                 log::info!("favorite sticker copied from a local copy");
+                self.ensure_favorite_audio(hash);
                 self.emit_stickers();
                 true
             }
@@ -785,7 +979,7 @@ impl Worker {
             candidates.extend(rows.into_iter().filter_map(|sticker| {
                 let raw = sticker.raw.as_deref()?;
                 let message = wa::Message::decode_from_slice(raw).ok()?;
-                let found = message.get_base_message().sticker_message.as_option()?;
+                let found = sticker_of(message.get_base_message())?;
                 (sticker_hash(found.file_sha256.as_deref(), None).as_deref() == Some(hash))
                     .then_some(sticker.path)
             }));
@@ -837,6 +1031,7 @@ impl Worker {
             self.sticker_pace.push(hash);
         }
         self.pump_favorite_stickers();
+        self.backfill_favorite_audio();
     }
 
     /// Starts the next favorites in line, unless the server asked to wait.
@@ -875,6 +1070,7 @@ impl Worker {
                     .is_ok_and(|bytes| super::super::sticker_store::content_hash(&bytes) == hash);
                 if matches {
                     log::info!("favorite sticker fetched from the phone");
+                    self.ensure_favorite_audio(hash);
                 } else {
                     log::warn!("a favorite sticker did not match its hash");
                     let _ = std::fs::remove_file(&path);
@@ -1978,5 +2174,88 @@ mod tests {
             redacted("HTTP 410 for https://mmg.whatsapp.net/v/t62/x?oh=1"),
             "HTTP 410 for <link>"
         );
+    }
+
+    #[test]
+    fn favoriting_and_syncing_an_audio_sticker_keeps_and_cleans_its_sound() {
+        let (mut worker, root, events, _commands) = sticker_worker();
+        let bytes = sticker_bytes("sound-sticker");
+        let hash = crate::backend::sticker_store::content_hash(&bytes);
+        let cache_dir = root.path().join("cache");
+        std::fs::create_dir_all(&cache_dir).expect("cache dir");
+        let webp_path = cache_dir.join("msg-1.webp");
+        let audio_path = cache_dir.join("msg-1-audio.ogg");
+        std::fs::write(&webp_path, &bytes).expect("writes webp");
+        std::fs::write(&audio_path, b"OggS-sound-bytes").expect("writes ogg");
+
+        use sha2::{Digest, Sha256};
+        let mut audio = wa::message::AudioMessage::default();
+        audio.mimetype = Some("audio/ogg; codecs=opus".to_owned());
+        audio.direct_path = Some("/v/t62.7117-24/sound.enc".to_owned());
+        let mut sticker = wa::message::StickerMessage::default();
+        sticker.mimetype = Some("image/webp".to_owned());
+        sticker.direct_path = Some("/v/t62.15575-24/sound-sticker.enc".to_owned());
+        sticker.file_sha256 = Some(Sha256::digest(&bytes).to_vec());
+        let raw = wrap_sticker_message(sticker, Some(audio)).encode_to_vec();
+
+        let chat = "alice@s.whatsapp.net";
+        worker.archive.ensure_chat(chat, "Alice").expect("chat");
+        let mut row = crate::archive::tests::message(chat, "msg-1", 100, true);
+        row.content = Content::Sticker {
+            media: Media {
+                mime: "image/webp".into(),
+                size: bytes.len() as u64,
+                width: Some(512),
+                height: Some(512),
+                album: None,
+                path: Some(webp_path.clone()),
+                state: crate::model::MediaState::Idle,
+            },
+            animated: true,
+            audio: Some(crate::model::Motion {
+                path: Some(audio_path.clone()),
+                state: crate::model::MediaState::Idle,
+            }),
+        };
+        worker
+            .archive
+            .insert_message(&row, Some(&raw))
+            .expect("inserts");
+
+        // CDN references are found through the audio_sticker_message wrapper.
+        let refs = worker
+            .sticker_references(&hash)
+            .expect("finds references for wrapped audio sticker");
+        assert_eq!(
+            refs.direct_path.as_deref(),
+            Some("/v/t62.15575-24/sound-sticker.enc")
+        );
+
+        // Favoriting locally copies both .webp and .ogg sidecar and marks the tile as audio.
+        worker.favorite_sticker(&webp_path);
+        let saved_dir = worker.dirs.saved_sticker_dir();
+        let saved_webp = saved_dir.join(format!("{hash}.webp"));
+        let saved_ogg = crate::backend::sticker_store::audio_path(&saved_dir, &hash);
+        assert!(saved_webp.is_file());
+        assert!(saved_ogg.is_file());
+        let last_audio = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Stickers { audio, .. } => Some(audio),
+                _ => None,
+            })
+            .last()
+            .expect("emits stickers event");
+        assert!(last_audio.contains(&saved_webp));
+
+        // Unfavoriting from the phone removes both .webp and .ogg.
+        worker.favorite_sticker_update(&phone_favorite(&bytes, false, now_millis() + 60_000));
+        assert!(!saved_webp.exists());
+        assert!(!saved_ogg.exists());
+
+        // Re-favoriting from the phone restores both .webp and .ogg automatically.
+        worker.favorite_sticker_update(&phone_favorite(&bytes, true, now_millis() + 120_000));
+        assert!(saved_webp.is_file());
+        assert!(saved_ogg.is_file());
     }
 }

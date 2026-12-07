@@ -1,3 +1,42 @@
+## Custom Build (`feat/custom-builds`): Changelog & Downloads
+
+> Rolling custom build maintained on [`oktavsm/zapfast`](https://github.com/oktavsm/zapfast/tree/feat/custom-builds) on top of upstream [`crmne/zapfast`](https://github.com/crmne/zapfast) (`v0.22.0` / `d5757f3`).
+
+### Downloads (`custom-latest`)
+
+- **Release page**: [ZapFast Custom Build (Latest)](https://github.com/oktavsm/zapfast/releases/tag/custom-latest)
+- **Windows x86_64 Installer (Recommended)**: [`zapfast-custom-windows-x86_64.msi`](https://github.com/oktavsm/zapfast/releases/download/custom-latest/zapfast-custom-windows-x86_64.msi) (per-user install, adds Start Menu shortcut, no admin rights required; updates existing ZapFast installs in place while preserving chats and settings; quit ZapFast before running)
+- **Windows x86_64 Portable**: [`zapfast-custom-windows-x86_64.zip`](https://github.com/oktavsm/zapfast/releases/download/custom-latest/zapfast-custom-windows-x86_64.zip)
+- **Linux x86_64 Debian/Ubuntu Package (Recommended)**: [`zapfast-custom-linux-x86_64.deb`](https://github.com/oktavsm/zapfast/releases/download/custom-latest/zapfast-custom-linux-x86_64.deb) (Debian 12+ / Ubuntu 22.10+; upgrades existing `zapfast` `.deb` installs in place via `sudo apt install ./zapfast-custom-linux-x86_64.deb`)
+- **Linux x86_64 Portable** (Debian 12+ / Ubuntu 22.10+ / Fedora 37+): [`zapfast-custom-linux-x86_64.tar.gz`](https://github.com/oktavsm/zapfast/releases/download/custom-latest/zapfast-custom-linux-x86_64.tar.gz)
+- **Checksums**: [`SHA256SUMS.txt`](https://github.com/oktavsm/zapfast/releases/download/custom-latest/SHA256SUMS.txt)
+
+### Included Features & Changelog
+
+- **WhatsApp Communities tab & browsing** ([`crmne/zapfast#1196`](https://github.com/crmne/zapfast/pull/1196))
+  - Dedicated **Communities** tab in the left rail (`Ctrl+Shift+3` on Linux/Windows, `Control+Shift+3` on macOS).
+  - Announcements and linked subgroup overview with quick community switcher in conversation headers.
+  - Community badges on chat cards, one-click join for unjoined subgroups, and local archive caching/sync.
+- **WhatsApp Communities management** ([`crmne/zapfast#1253`](https://github.com/crmne/zapfast/pull/1253))
+  - Create new communities (with optional description and General group), edit community name & description, link existing standalone groups you administer, and create or remove/unlink subgroups directly.
+  - Polished single-row overview toolbar with right-aligned overflow menu (`Edit community info`, `Pin/Unpin`, `Refresh`, `Deactivate community`), collapse/expand community cards, and manual pin reordering.
+  - Searchable community members modal with `Owner` / `Admin` badges, `Add members`, `Make community admin`, `Dismiss as admin`, and `Remove from community`.
+- **Bidirectional WhatsApp Custom Lists & Labels sync** ([`crmne/zapfast#1343`](https://github.com/crmne/zapfast/pull/1343), closes `crmne/zapfast#371`)
+  - Syncs WhatsApp Custom Lists and WhatsApp Business labels bidirectionally with ZapFast labels via app-state sync (`label_edit` and `label_jid`), with one-time initial snapshot recovery, offline outbound queue, and automatic adoption of existing local labels by name.
+- **Expandable searchable group members view** ([`crmne/zapfast#1252`](https://github.com/crmne/zapfast/pull/1252))
+  - **View all** entry in the group info panel opening a full searchable member list with accent-insensitive name search and formatted phone-number matching.
+  - Full keyboard support (`Escape` to return to overview and visual-order tab navigation).
+- **Toggleable chat-card label mini-pills** ([`crmne/zapfast#1195`](https://github.com/crmne/zapfast/pull/1195))
+  - Compact colored label pills shown directly beneath the message preview on chat cards (with `+N` overflow badge), stacked cleanly alongside community badges when both apply.
+  - Toggleable in **Settings > Chats > Show label badges in chat list**.
+- **WhatsApp Audio Stickers (receive, play, auto-stop, forward, synced favorites, and send)** (built on [`crmne/zapfast#1168`](https://github.com/crmne/zapfast/pull/1168))
+  - Displays incoming audio stickers with a top-left speaker badge, plays/stops sound at 1x speed in sync with sticker animation, autoplays in the large preview, and reclassifies previously unsupported archived audio stickers.
+  - Automatically stops audio sticker sound when the sticker scrolls out of view, when switching/closing chats, or when navigating to another tab (without interrupting normal voice messages).
+  - Preserves sound when forwarding audio stickers (including quote stripping and destination disappearing-message timers) and supports replying with audio stickers.
+  - Syncs favorite audio stickers with your phone while preserving/recovering `.ogg` sound sidecars locally, shows a speaker badge on audio stickers in the sticker picker, and sends full audio stickers from Favorites, Recents, Received, and local packs.
+
+---
+
 <p align="center">
   <img src="docs/assets/images/logo.svg" alt="ZapFast logo" width="88" height="88">
 </p>
