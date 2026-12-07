@@ -213,17 +213,18 @@ pub fn audio_path(dir: &Path, hash: &str) -> PathBuf {
 }
 
 /// Copies an audio sticker's sound file next to its saved `.webp` copy.
-pub fn save_audio(dir: &Path, hash: &str, source: &Path) -> Result<PathBuf, String> {
-    let bytes = std::fs::read(source).map_err(|error| error.to_string())?;
+/// Returns `Ok(None)` when `source` is empty.
+pub fn save_audio(dir: &Path, hash: &str, source: &Path) -> std::io::Result<Option<PathBuf>> {
+    let bytes = std::fs::read(source)?;
     if bytes.is_empty() {
-        return Err("Audio sticker sound file is empty".to_owned());
+        return Ok(None);
     }
-    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(dir)?;
     let target = audio_path(dir, hash);
     if !target.exists() {
-        std::fs::write(&target, &bytes).map_err(|error| error.to_string())?;
+        std::fs::write(&target, &bytes)?;
     }
-    Ok(target)
+    Ok(Some(target))
 }
 
 /// Removes a saved audio sticker's `.ogg` sidecar if one exists.
@@ -333,7 +334,9 @@ mod tests {
         let sound = sticker(&cache, "a-sound.ogg", b"OggS-audio");
         let saved_dir = root.path().join("saved");
         let hash = save(&saved_dir, &source).expect("saves webp");
-        let sidecar = save_audio(&saved_dir, &hash, &sound).expect("saves ogg");
+        let sidecar = save_audio(&saved_dir, &hash, &sound)
+            .expect("saves ogg")
+            .expect("non-empty sidecar");
         assert_eq!(saved(&saved_dir).len(), 1, "sidecar is not listed as webp");
         assert_eq!(
             audio_sidecar_path(&saved_dir.join(format!("{hash}.webp"))),

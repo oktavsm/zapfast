@@ -707,7 +707,10 @@ impl Worker {
             return;
         };
         if let Some(cached) = cached {
-            if super::super::sticker_store::save_audio(&dir, hash, &cached).is_ok() {
+            if matches!(
+                super::super::sticker_store::save_audio(&dir, hash, &cached),
+                Ok(Some(_))
+            ) {
                 log::info!("favorite audio sticker sound copied from cache");
             }
             return;
