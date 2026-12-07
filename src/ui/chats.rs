@@ -687,17 +687,7 @@ fn filter_chips(app: &mut App, ui: &mut egui::Ui) {
             ui.add_space(4.0);
         })
     });
-    // Chips cut off at the edge fade into the panel, which says the row
-    // scrolls on.
-    let hidden =
-        output.content_size.x - output.state.clamped_offset().x - output.inner_rect.width();
-    if hidden > 0.5 {
-        // A translucent sidebar would show the fade as a band; the chips
-        // are only cut there.
-        if !palette.vibrant() {
-            widgets::fade_right(ui, output.inner_rect, CHIP_FADE, palette.panel);
-        }
-    }
+    widgets::chip_scroll_controls(ui, &palette, app.locale, "chat-filters", &output, CHIP_FADE);
     labels::chip_row(app, ui, &palette);
 }
 
@@ -3087,6 +3077,128 @@ mod tests {
             all(&ctx).left() < before - 1.0,
             "a vertical wheel left the filter chips at {before}, now {}",
             all(&ctx).left()
+        );
+    }
+
+    #[test]
+    fn chip_row_scroll_buttons_step_horizontally_without_triggering_chips() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+        app.labels = (0..8)
+            .map(|index| crate::model::Label {
+                id: index.to_string(),
+                name: format!("Label {index}"),
+                color_hex: "#25d366".into(),
+                created_at: 0,
+            })
+            .collect();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+
+        let click = |pos: egui::Pos2| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let frame = |app: &mut App, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(220.0, 400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| filter_chips(app, ui),
+            );
+            output.textures_delta.clear();
+        };
+
+        frame(&mut app, vec![]);
+        let before = ctx
+            .data(|data| data.get_temp::<Rect>(filter_chip_id(ChatFilter::All)))
+            .expect("filter chips drawn")
+            .left();
+        assert!(
+            ctx.data(|data| {
+                data.get_temp::<Option<Rect>>(widgets::chip_scroll_left_id("chat-filters"))
+                    .flatten()
+            })
+            .is_none(),
+            "left scroll button stays hidden at start"
+        );
+        let right_btn = ctx
+            .data(|data| {
+                data.get_temp::<Option<Rect>>(widgets::chip_scroll_right_id("chat-filters"))
+                    .flatten()
+            })
+            .expect("right scroll button appears on overflow");
+        assert!(
+            ctx.data(|data| {
+                data.get_temp::<Option<Rect>>(widgets::chip_scroll_right_id("label-chips"))
+                    .flatten()
+            })
+            .is_some(),
+            "label row also shows right scroll button on overflow"
+        );
+
+        // Hover then click right button: scrolls right without clicking an underlying chip.
+        frame(
+            &mut app,
+            vec![egui::Event::PointerMoved(right_btn.center())],
+        );
+        frame(&mut app, click(right_btn.center()));
+        assert!(
+            app.actions.is_empty(),
+            "clicking the scroll button must not click a chip underneath: {:?}",
+            app.actions
+        );
+        frame(&mut app, vec![]);
+        let after_right = ctx
+            .data(|data| data.get_temp::<Rect>(filter_chip_id(ChatFilter::All)))
+            .expect("filter chips drawn")
+            .left();
+        assert!(
+            after_right < before - 10.0,
+            "right button should scroll chips left (before={before}, after={after_right})"
+        );
+        let left_btn = ctx
+            .data(|data| {
+                data.get_temp::<Option<Rect>>(widgets::chip_scroll_left_id("chat-filters"))
+                    .flatten()
+            })
+            .expect("left scroll button appears once scrolled");
+
+        // Click left button: returns back to start and hides left button again.
+        frame(&mut app, vec![egui::Event::PointerMoved(left_btn.center())]);
+        frame(&mut app, click(left_btn.center()));
+        frame(&mut app, vec![]);
+        let after_left = ctx
+            .data(|data| data.get_temp::<Rect>(filter_chip_id(ChatFilter::All)))
+            .expect("filter chips drawn")
+            .left();
+        assert!(
+            (after_left - before).abs() < 1.0,
+            "left button should scroll back to start (before={before}, after={after_left})"
+        );
+        assert!(
+            ctx.data(|data| {
+                data.get_temp::<Option<Rect>>(widgets::chip_scroll_left_id("chat-filters"))
+                    .flatten()
+            })
+            .is_none(),
+            "left scroll button hides again at start"
         );
     }
 
