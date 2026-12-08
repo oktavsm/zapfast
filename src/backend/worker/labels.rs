@@ -272,7 +272,7 @@ impl Worker {
                 .snapshot_seen_ids
                 .insert(update.label_id.clone());
         }
-        let Some(at_ms) = update.action_timestamp.map(|ts| ts.timestamp_millis()) else {
+        let Some(at_ms) = update.action_timestamp.map(|ts| ts.as_millis()) else {
             log::debug!("ignoring label_edit without authoritative timestamp");
             return;
         };
@@ -337,7 +337,7 @@ impl Worker {
         if chat.ends_with("@newsletter") {
             return;
         }
-        let Some(at_ms) = update.action_timestamp.map(|ts| ts.timestamp_millis()) else {
+        let Some(at_ms) = update.action_timestamp.map(|ts| ts.as_millis()) else {
             log::debug!("ignoring label_jid without authoritative timestamp");
             return;
         };
