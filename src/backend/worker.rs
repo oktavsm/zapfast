@@ -3178,6 +3178,7 @@ impl Worker {
                 error: Some(
                     crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
                 ),
+                warning: None,
             });
             return;
         };
@@ -3320,17 +3321,32 @@ impl Worker {
         &mut self,
         request: u64,
         community: ChatId,
-        name: String,
-        description: String,
+        name: Option<String>,
+        description: Option<String>,
     ) {
-        let trimmed_name = name.trim().to_owned();
-        if trimmed_name.is_empty() {
+        let name = name.map(|n| n.trim().to_owned());
+        if let Some(ref trimmed) = name
+            && trimmed.is_empty()
+        {
             self.emit(Event::CommunityInfoUpdated {
                 request,
                 community,
+                accepted_name: None,
+                accepted_description: None,
                 error: Some(
                     crate::i18n::gettext(self.locale, "Enter a community name").into_owned(),
                 ),
+            });
+            return;
+        }
+        let description = description.map(|d| d.trim().to_owned());
+        if name.is_none() && description.is_none() {
+            self.emit(Event::CommunityInfoUpdated {
+                request,
+                community,
+                accepted_name: None,
+                accepted_description: None,
+                error: None,
             });
             return;
         }
@@ -3339,49 +3355,33 @@ impl Worker {
             self.emit(Event::CommunityInfoUpdated {
                 request,
                 community,
+                accepted_name: None,
+                accepted_description: None,
                 error: Some(
                     crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
                 ),
             });
             return;
         };
-        let trimmed_desc = description.trim().to_owned();
-        let existing = self
-            .archive
-            .communities()
-            .ok()
-            .and_then(|list| list.into_iter().find(|c| c.id == community));
-        let name_changed = existing
-            .as_ref()
-            .is_none_or(|c| c.name.trim() != trimmed_name);
-        let desc_changed = existing
-            .as_ref()
-            .is_none_or(|c| c.description.as_deref().unwrap_or("").trim() != trimmed_desc);
         let commands = self.commands.clone();
         let session = self.account_session;
         let locale = self.locale;
         tokio::spawn(async move {
-            let mut changed = false;
+            let mut accepted_name = None;
+            let mut accepted_description = None;
             let outcome: Result<(), String> = async {
-                let subject = if name_changed {
-                    Some(
-                        whatsapp_rust::GroupSubject::new(&trimmed_name)
+                let subject = name
+                    .as_deref()
+                    .map(whatsapp_rust::GroupSubject::new)
+                    .transpose()
+                    .map_err(|error| error.to_string())?;
+                let desc = match description.as_deref() {
+                    None => None,
+                    Some("") => Some(None),
+                    Some(text) => Some(Some(
+                        whatsapp_rust::GroupDescription::new(text)
                             .map_err(|error| error.to_string())?,
-                    )
-                } else {
-                    None
-                };
-                let desc = if desc_changed {
-                    Some(if trimmed_desc.is_empty() {
-                        None
-                    } else {
-                        Some(
-                            whatsapp_rust::GroupDescription::new(&trimmed_desc)
-                                .map_err(|error| error.to_string())?,
-                        )
-                    })
-                } else {
-                    None
+                    )),
                 };
                 if let Some(subject) = subject {
                     client
@@ -3389,7 +3389,7 @@ impl Worker {
                         .set_subject(&community_jid, subject)
                         .await
                         .map_err(|error| error.to_string())?;
-                    changed = true;
+                    accepted_name = name.clone();
                 }
                 if let Some(desc) = desc {
                     client
@@ -3401,7 +3401,7 @@ impl Worker {
                         )
                         .await
                         .map_err(|error| {
-                            if changed {
+                            if accepted_name.is_some() {
                                 crate::i18n::gettext(
                                     locale,
                                     "Name updated, but description could not be saved: {error}",
@@ -3411,7 +3411,7 @@ impl Worker {
                                 error.to_string()
                             }
                         })?;
-                    changed = true;
+                    accepted_description = description.clone();
                 }
                 Ok(())
             }
@@ -3420,7 +3420,8 @@ impl Worker {
                 session,
                 request,
                 community,
-                changed,
+                accepted_name,
+                accepted_description,
                 error: outcome.err(),
             });
         });
@@ -3433,6 +3434,7 @@ impl Worker {
                 request,
                 community,
                 added: 0,
+                refused: Vec::new(),
                 error: Some(
                     crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
                 ),
@@ -3448,6 +3450,7 @@ impl Worker {
                 request,
                 community,
                 added: 0,
+                refused: Vec::new(),
                 error: Some(
                     crate::i18n::gettext(self.locale, "Select at least one contact").into_owned(),
                 ),
@@ -3462,9 +3465,23 @@ impl Worker {
                 .groups()
                 .add_participants(&community_jid, &target_jids)
                 .await;
-            let (added, error) = match outcome {
+            let (added, refused, error) = match outcome {
                 Ok(responses) => {
-                    let ok = responses.iter().filter(|r| r.is_ok()).count();
+                    // 409: already in the community, which satisfies the request.
+                    let is_satisfied = |r: &whatsapp_rust::ParticipantChangeResponse| {
+                        r.is_ok() || r.error.as_deref() == Some("409")
+                    };
+                    let ok = responses.iter().filter(|r| is_satisfied(r)).count();
+                    let refused: Vec<(ChatId, Option<ChatId>)> = responses
+                        .iter()
+                        .filter(|r| !is_satisfied(r))
+                        .map(|r| {
+                            (
+                                r.jid.to_string(),
+                                r.phone_number.as_ref().map(ToString::to_string),
+                            )
+                        })
+                        .collect();
                     let err = if ok == 0 {
                         Some(
                             crate::i18n::gettext(locale, "Could not add the selected members")
@@ -3473,15 +3490,16 @@ impl Worker {
                     } else {
                         None
                     };
-                    (ok, err)
+                    (ok, refused, err)
                 }
-                Err(error) => (0, Some(error.to_string())),
+                Err(error) => (0, Vec::new(), Some(error.to_string())),
             };
             let _ = commands.send(Command::AddCommunityMembersResult {
                 session,
                 request,
                 community,
                 added,
+                refused,
                 error,
             });
         });
@@ -11189,22 +11207,44 @@ impl Worker {
                 if session != self.account_session {
                     return;
                 }
+                let mut warning = None;
                 if error.is_none() {
                     *self
                         .group_info_generation
                         .entry(subgroup.clone())
                         .or_default() += 1;
-                    let _ = self
+                    let cache_err = self
                         .archive
-                        .unlink_community_subgroup(&community, &subgroup);
+                        .unlink_community_subgroup(&community, &subgroup)
+                        .or_else(|first| {
+                            log::warn!(
+                                "community unlink local cache update failed for {subgroup} in {community}, retrying: {first}"
+                            );
+                            self.archive
+                                .unlink_community_subgroup(&community, &subgroup)
+                        })
+                        .err();
                     self.emit_chats();
                     self.refresh_communities();
+                    if let Some(cache_err) = cache_err {
+                        log::warn!(
+                            "community unlink local cache retry failed for {subgroup} in {community}: {cache_err}"
+                        );
+                        warning = Some(
+                            crate::i18n::gettext(
+                                self.locale,
+                                "Removed group from community on WhatsApp, but could not update local cache: {error}",
+                            )
+                            .replace("{error}", &cache_err.to_string()),
+                        );
+                    }
                 }
                 self.emit(Event::CommunitySubgroupUnlinked {
                     request,
                     community,
                     subgroup,
                     error,
+                    warning,
                 });
             }
             Command::DeactivateCommunity { request, community } => {
@@ -11302,18 +11342,21 @@ impl Worker {
                 session,
                 request,
                 community,
-                changed,
+                accepted_name,
+                accepted_description,
                 error,
             } => {
                 if session != self.account_session {
                     return;
                 }
-                if changed || error.is_none() {
+                if accepted_name.is_some() || accepted_description.is_some() {
                     self.refresh_communities();
                 }
                 self.emit(Event::CommunityInfoUpdated {
                     request,
                     community,
+                    accepted_name,
+                    accepted_description,
                     error,
                 });
             }
@@ -11327,18 +11370,35 @@ impl Worker {
                 request,
                 community,
                 added,
+                refused,
                 error,
             } => {
                 if session != self.account_session {
                     return;
                 }
-                if error.is_none() {
+                if added > 0 {
                     self.refresh_communities();
+                }
+                let mut seen = std::collections::HashSet::new();
+                let mut refused_ids = Vec::with_capacity(refused.len());
+                for (jid_str, phone_str) in refused {
+                    if let (Some(jid), Some(pn)) = (
+                        Self::jid_of(&jid_str),
+                        phone_str.as_deref().and_then(Self::jid_of),
+                    ) {
+                        self.learn_pair(&jid, &pn);
+                    }
+                    let raw = phone_str.unwrap_or(jid_str);
+                    let canonical = self.canonical_id(&raw);
+                    if seen.insert(canonical.clone()) {
+                        refused_ids.push(canonical);
+                    }
                 }
                 self.emit(Event::CommunityMembersAdded {
                     request,
                     community,
                     added,
+                    refused: refused_ids,
                     error,
                 });
             }
