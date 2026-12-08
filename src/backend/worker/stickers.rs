@@ -312,7 +312,7 @@ fn archived_hash(sticker: &crate::archive::ArchivedSticker) -> String {
         .as_deref()
         .and_then(|raw| wa::Message::decode_from_slice(raw).ok())
         .and_then(|message| {
-            let base = message.get_base_message();
+            let base = message.base_message();
             let sticker = sticker_of(base)?;
             sticker_hash(
                 sticker.file_sha256.as_deref(),
@@ -328,7 +328,7 @@ fn archived_has_audio(sticker: &crate::archive::ArchivedSticker) -> bool {
         .raw
         .as_deref()
         .and_then(|raw| wa::Message::decode_from_slice(raw).ok())
-        .is_some_and(|message| sticker_audio_of(message.get_base_message()).is_some())
+        .is_some_and(|message| sticker_audio_of(message.base_message()).is_some())
 }
 
 impl Worker {
@@ -652,7 +652,7 @@ impl Worker {
             .into_iter()
             .filter_map(|raw| wa::Message::decode_from_slice(&raw).ok())
             .find_map(|message| {
-                let sticker = sticker_of(message.get_base_message())?;
+                let sticker = sticker_of(message.base_message())?;
                 let matches =
                     sticker_hash(sticker.file_sha256.as_deref(), None).as_deref() == Some(hash);
                 (matches && sticker.direct_path.is_some()).then(|| action_of_message(sticker))
@@ -671,7 +671,7 @@ impl Worker {
             let Ok(message) = wa::Message::decode_from_slice(&raw) else {
                 continue;
             };
-            let base = message.get_base_message();
+            let base = message.base_message();
             let Some(sticker) = sticker_of(base) else {
                 continue;
             };
@@ -779,7 +779,7 @@ impl Worker {
             let Ok(message) = wa::Message::decode_from_slice(&raw) else {
                 continue;
             };
-            let Some(sticker) = sticker_of(message.get_base_message()) else {
+            let Some(sticker) = sticker_of(message.base_message()) else {
                 continue;
             };
             if let Some(hash) = sticker_hash(sticker.file_sha256.as_deref(), None)
@@ -851,7 +851,7 @@ impl Worker {
             return;
         };
         // Syncd timestamps are milliseconds; a missing one reads as the epoch.
-        let stamped = update.timestamp.timestamp_millis();
+        let stamped = update.timestamp.as_millis();
         if let Ok(Some(known)) = self.archive.favorite_sticker(&hash)
             && !known.pushed
             && known.updated_at > stamped
@@ -982,7 +982,7 @@ impl Worker {
             candidates.extend(rows.into_iter().filter_map(|sticker| {
                 let raw = sticker.raw.as_deref()?;
                 let message = wa::Message::decode_from_slice(raw).ok()?;
-                let found = sticker_of(message.get_base_message())?;
+                let found = sticker_of(message.base_message())?;
                 (sticker_hash(found.file_sha256.as_deref(), None).as_deref() == Some(hash))
                     .then_some(sticker.path)
             }));
@@ -1170,7 +1170,7 @@ impl Worker {
             .and_then(|raw| wa::Message::decode_from_slice(&raw).ok())
             .and_then(|message| {
                 message
-                    .get_base_message()
+                    .base_message()
                     .sticker_pack_message
                     .as_option()
                     .cloned()
@@ -1354,7 +1354,7 @@ impl Worker {
             .action
             .last_sticker_sent_ts
             .map(seconds)
-            .unwrap_or_else(|| update.timestamp.timestamp());
+            .unwrap_or_else(|| update.timestamp.as_secs());
         if let Err(error) = self.archive.remove_recent_sticker(&hash, at) {
             log::warn!("could not remove a recent sticker: {error}");
         }
