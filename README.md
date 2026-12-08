@@ -1,6 +1,6 @@
 ## Custom Build (`feat/custom-builds`): Changelog & Downloads
 
-> Rolling custom build maintained on [`oktavsm/zapfast`](https://github.com/oktavsm/zapfast/tree/feat/custom-builds) on top of upstream [`crmne/zapfast`](https://github.com/crmne/zapfast) (`v0.22.0` / `d5757f3`).
+> Rolling custom build maintained on [`oktavsm/zapfast`](https://github.com/oktavsm/zapfast/tree/feat/custom-builds) on top of upstream [`crmne/zapfast`](https://github.com/crmne/zapfast) (`v0.22.0` + `4f0bdb6`, including Updates/Status `#1332`, Communities `#1196`, All-account Unread `#1316`, and Camera `#1183`).
 
 ### Downloads (`custom-latest`)
 
@@ -13,27 +13,41 @@
 
 ### Included Features & Changelog
 
-- **WhatsApp Communities tab & browsing** ([`crmne/zapfast#1196`](https://github.com/crmne/zapfast/pull/1196))
-  - Dedicated **Communities** tab in the left rail (`Ctrl+Shift+3` on Linux/Windows, `Control+Shift+3` on macOS).
-  - Announcements and linked subgroup overview with quick community switcher in conversation headers.
-  - Community badges on chat cards, one-click join for unjoined subgroups, and local archive caching/sync.
+#### Upstream PR & Patch Summary
+
+| PR / Patch | Feature / Fix | Upstream Status |
+| --- | --- | --- |
+| [`crmne/zapfast#1196`](https://github.com/crmne/zapfast/pull/1196) | Dedicated **Communities** tab (`Ctrl+Shift+4`), Announcements & subgroup browsing, header switcher, and name-line community badges | **Landed on upstream `main`** (`07f18d1`) |
+| [`crmne/zapfast#1195`](https://github.com/crmne/zapfast/pull/1195) | Toggleable chat-card label mini-pills, `+N` overflow badge, configurable max pills (`Auto / 1 / 2 / 3`), and zero-clone single-pass pill rendering | Open · Approved · Mergeable (ready to merge) |
+| [`crmne/zapfast#1252`](https://github.com/crmne/zapfast/pull/1252) | Expandable searchable group members view (`View all`, accent-insensitive & phone search, full keyboard navigation) | Open · Approved · Mergeable (ready to merge) |
+| [`crmne/zapfast#1253`](https://github.com/crmne/zapfast/pull/1253) | Full Community management on top of `07f18d1` (create/edit/deactivate communities, link/create/unlink subgroups, pin/reorder/collapse rows, member & admin actions) | Open · Ready · Approved · Mergeable (ready to merge) |
+| [`crmne/zapfast#1343`](https://github.com/crmne/zapfast/pull/1343) | Bidirectional WhatsApp Custom Lists & Business labels sync (`label_edit`, `label_jid`, `label_reordering`), global ON/OFF toggle, source badges, promote/reorder, and zero idle SQLite polling | Open · Approved · Mergeable (ready to merge) |
+| [`crmne/zapfast#1346`](https://github.com/crmne/zapfast/pull/1346) | Clickable `<` and `>` horizontal scroll buttons on overflowing filter and label chip bars | Open · Approved · Mergeable (ready to merge) |
+| [`crmne/zapfast#1168`](https://github.com/crmne/zapfast/pull/1168) + custom enhancements | Audio stickers: playback at 1x speed, auto-stop on scroll/chat switch, forwarding & replies, synced `.ogg` favorite sidecars, picker badge, and sending | Open upstream base (`#1168`) + custom build extensions |
+| [`oxidezap/whatsapp-rust#2234`](https://github.com/oxidezap/whatsapp-rust/pull/2234) (for [`crmne/zapfast#1347`](https://github.com/crmne/zapfast/issues/1347)) | Fixes group sends failing with `code=400, text=bad-request` by switching cold identity bootstrap to WhatsApp Web's `<identity>` IQ and skipping refused members | Open upstream PR · Backported in [`oktavsm/whatsapp-rust`](https://github.com/oktavsm/whatsapp-rust/tree/fix/group-bootstrap-400) |
+
+#### Detailed Changelog
+
+- **Upstream `main` sync (`4f0bdb6`)**
+  - Includes WhatsApp Status **Updates** page (`#1332`), **Communities** layout polish (`07f18d1`, `Ctrl+Shift+4`), **All-account Unread** (`#1316`), and **Camera photo** capture from the composer (`#1183`).
+- **Fix for group sends failing with `code=400, text=bad-request`** ([`crmne/zapfast#1347`](https://github.com/crmne/zapfast/issues/1347), backported from [`oxidezap/whatsapp-rust#2234`](https://github.com/oxidezap/whatsapp-rust/pull/2234))
+  - Replaces the deprecated single-primary pre-key cold bootstrap IQ with WhatsApp Web's `<identity>` IQ (`IdentityKeysSpec`), and skips individual refused members during group refresh instead of aborting the entire group send on Windows, Linux, and macOS.
+- **UI & worker performance optimizations**
+  - Eliminates per-frame `HashSet` allocations in `communities_unread()`, uses lazy-uniform allocation + binary-search viewport lookup for mixed-height chat rows, removes per-frame `Label` cloning and duplicate text shaping in chat-card label pills, and skips periodic 5-second SQLite polling when WhatsApp Lists sync is idle.
 - **WhatsApp Communities management** ([`crmne/zapfast#1253`](https://github.com/crmne/zapfast/pull/1253))
-  - Create new communities (with optional description and General group), edit community name & description, link existing standalone groups you administer, and create or remove/unlink subgroups directly.
-  - Polished single-row overview toolbar with right-aligned overflow menu (`Edit community info`, `Pin/Unpin`, `Refresh`, `Deactivate community`), collapse/expand community cards, and manual pin reordering.
-  - Searchable community members modal with `Owner` / `Admin` badges, `Add members`, `Make community admin`, `Dismiss as admin`, and `Remove from community`.
+  - Create new communities (with optional description and General group), edit community name & description (with partial-update refresh & error reporting), link existing standalone groups you administer, and create or remove/unlink subgroups directly.
+  - Integrated into upstream's flat row layout with pin/unpin, manual pin reordering, collapse/expand, single-row overview toolbar + overflow menu, and searchable community members modal (`Owner` / `Admin` badges, add/promote/demote/remove).
 - **Bidirectional WhatsApp Custom Lists & Labels sync** ([`crmne/zapfast#1343`](https://github.com/crmne/zapfast/pull/1343), closes `crmne/zapfast#371`)
-  - Syncs WhatsApp Custom Lists and WhatsApp Business labels bidirectionally with ZapFast labels via app-state sync (`label_edit` and `label_jid`), with one-time initial snapshot recovery, offline outbound queue, and automatic adoption of existing local labels by name.
+  - Syncs WhatsApp Custom Lists and WhatsApp Business labels bidirectionally with ZapFast labels via app-state sync (`label_edit`, `label_jid`, and `label_reordering`), with one-time initial snapshot recovery, offline outbound queue, and automatic adoption of existing local labels by name.
+  - Global ON/OFF toggle in **Settings > Chats > Sync labels with WhatsApp Lists**, **WhatsApp** vs **Local** source badges, per-label sync toggle, promote, and up/down reordering.
+- **Clickable horizontal scroll controls for chip bars** ([`crmne/zapfast#1346`](https://github.com/crmne/zapfast/pull/1346))
+  - Adds subtle `<` and `>` overlay scroll buttons to both the built-in filter chips row and the label chips row whenever chips overflow.
 - **Expandable searchable group members view** ([`crmne/zapfast#1252`](https://github.com/crmne/zapfast/pull/1252))
-  - **View all** entry in the group info panel opening a full searchable member list with accent-insensitive name search and formatted phone-number matching.
-  - Full keyboard support (`Escape` to return to overview and visual-order tab navigation).
+  - **View all** entry in the group info panel opening a full searchable member list with accent-insensitive name search, formatted phone-number matching, and full keyboard navigation.
 - **Toggleable chat-card label mini-pills** ([`crmne/zapfast#1195`](https://github.com/crmne/zapfast/pull/1195))
-  - Compact colored label pills shown directly beneath the message preview on chat cards (with `+N` overflow badge), stacked cleanly alongside community badges when both apply.
-  - Toggleable in **Settings > Chats > Show label badges in chat list**.
+  - Compact colored label pills shown directly beneath the message preview on chat cards (with `+N` overflow badge), toggleable in **Settings > Chats > Show label badges in chat list** with configurable **Maximum label badges per chat** (`Auto`, `1`, `2`, `3`).
 - **WhatsApp Audio Stickers (receive, play, auto-stop, forward, synced favorites, and send)** (built on [`crmne/zapfast#1168`](https://github.com/crmne/zapfast/pull/1168))
-  - Displays incoming audio stickers with a top-left speaker badge, plays/stops sound at 1x speed in sync with sticker animation, autoplays in the large preview, and reclassifies previously unsupported archived audio stickers.
-  - Automatically stops audio sticker sound when the sticker scrolls out of view, when switching/closing chats, or when navigating to another tab (without interrupting normal voice messages).
-  - Preserves sound when forwarding audio stickers (including quote stripping and destination disappearing-message timers) and supports replying with audio stickers.
-  - Syncs favorite audio stickers with your phone while preserving/recovering `.ogg` sound sidecars locally, shows a speaker badge on audio stickers in the sticker picker, and sends full audio stickers from Favorites, Recents, Received, and local packs.
+  - Displays incoming audio stickers with a top-left speaker badge, plays/stops sound at 1x speed in sync with sticker animation, autoplays in the large preview, auto-stops when scrolled out of view or switching chats, preserves sound on forward/reply, syncs `.ogg` favorite sidecars, and sends full audio stickers.
 
 ---
 

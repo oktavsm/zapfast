@@ -3718,6 +3718,7 @@ mod tests {
                 name: format!("Label {index}"),
                 color_hex: "#25d366".into(),
                 created_at: 0,
+                synced: false,
             })
             .collect();
         let ctx = egui::Context::default();
@@ -4075,6 +4076,7 @@ mod tests {
             name: "Work".into(),
             color_hex: "#3b82f6".into(),
             created_at: 1,
+            synced: false,
         }];
         let mut expected_total = 0.0;
         for index in 0..16 {
