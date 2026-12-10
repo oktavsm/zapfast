@@ -1413,7 +1413,11 @@ pub fn chip_scroll_row<R>(
 
 /// Paints edge fades and clickable left/right scroll buttons over a
 /// [`chip_scroll_row`] whenever chips overflow past either edge.
-#[allow(clippy::too_many_arguments)]
+///
+/// The buttons are pointer scroll affordances and stay out of the primary Tab
+/// cycle: each chip registers its own `Stop` and brings itself into view via
+/// [`theme::reveal_focus`], keeping Tab and Shift+Tab symmetric as the scroll
+/// offset changes.
 pub fn chip_scroll_controls<R>(
     ui: &mut Ui,
     palette: &Palette,
@@ -1421,15 +1425,11 @@ pub fn chip_scroll_controls<R>(
     id_salt: &str,
     row: &egui::scroll_area::ScrollAreaOutput<R>,
     fade_width: f32,
-    stops: (super::focus::Stop, super::focus::Stop),
 ) {
-    use super::focus::TabStop as _;
-
     const BUTTON_SIZE: f32 = 22.0;
     const BUTTON_INSET: f32 = 2.0;
     const FADE_EXTRA: f32 = 12.0;
 
-    let (left_stop, right_stop) = stops;
     let rect = row.inner_rect;
     let current = row.state.clamped_offset().x;
     let max_offset = (row.content_size.x - rect.width()).max(0.0);
@@ -1454,21 +1454,14 @@ pub fn chip_scroll_controls<R>(
             .data_mut(|data| data.insert_temp(left_id, Some(button_rect)));
         let label = crate::i18n::gettext(locale, "Scroll left");
         let response =
-            chip_scroll_button(ui, palette, left_id, button_rect, Icon::ChevronLeft, &label)
-                .tab_stop(left_stop);
+            chip_scroll_button(ui, palette, left_id, button_rect, Icon::ChevronLeft, &label);
         if response.clicked() {
             let next = (current - step).max(0.0);
-            if response.has_focus() && next <= 0.5 {
-                super::focus::focus_neighbor(ui.ctx(), left_stop, true);
-            }
             ui.ctx()
                 .data_mut(|data| data.insert_temp(chip_scroll_target_id(id_salt), next));
             ui.ctx().request_repaint();
         }
     } else {
-        if ui.ctx().memory(|memory| memory.has_focus(left_id)) {
-            super::focus::focus_neighbor(ui.ctx(), left_stop, true);
-        }
         ui.ctx().data_mut(|data| {
             data.insert_temp::<Option<Rect>>(left_id, None);
         });
@@ -1495,21 +1488,14 @@ pub fn chip_scroll_controls<R>(
             button_rect,
             Icon::ChevronRight,
             &label,
-        )
-        .tab_stop(right_stop);
+        );
         if response.clicked() {
             let next = (current + step).min(max_offset);
-            if response.has_focus() && max_offset - next <= 0.5 {
-                super::focus::focus_neighbor(ui.ctx(), right_stop, false);
-            }
             ui.ctx()
                 .data_mut(|data| data.insert_temp(chip_scroll_target_id(id_salt), next));
             ui.ctx().request_repaint();
         }
     } else {
-        if ui.ctx().memory(|memory| memory.has_focus(right_id)) {
-            super::focus::focus_neighbor(ui.ctx(), right_stop, false);
-        }
         ui.ctx().data_mut(|data| {
             data.insert_temp::<Option<Rect>>(right_id, None);
         });

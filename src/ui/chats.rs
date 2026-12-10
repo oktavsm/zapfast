@@ -831,15 +831,7 @@ fn filter_chips(app: &mut App, ui: &mut egui::Ui) {
             ui.add_space(4.0);
         })
     });
-    widgets::chip_scroll_controls(
-        ui,
-        &palette,
-        app.locale,
-        "chat-filters",
-        &output,
-        CHIP_FADE,
-        (Stop::FilterScrollLeft, Stop::FilterScrollRight),
-    );
+    widgets::chip_scroll_controls(ui, &palette, app.locale, "chat-filters", &output, CHIP_FADE);
     labels::chip_row(app, ui, &palette);
 }
 
