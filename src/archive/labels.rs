@@ -283,6 +283,29 @@ impl Archive {
         rows.collect()
     }
 
+    /// Whether at least one label is already linked to a WhatsApp phone ID
+    /// (`remote_id IS NOT NULL`), as distinct from locally created or promoted
+    /// synced labels still waiting for initial snapshot recovery.
+    pub fn has_linked_remote_labels(&self) -> Result<bool> {
+        let exists: i64 = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM local_labels WHERE remote_id IS NOT NULL)",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(exists != 0)
+    }
+
+    /// Marks an unlinked label as a pre-sync legacy label (`local_only = 0`)
+    /// so tests can exercise inbound name adoption after initial recovery.
+    #[cfg(test)]
+    pub fn mark_label_legacy_adoptable(&self, id: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE local_labels SET local_only = 0, sync_enabled = 0, remote_id = NULL WHERE id = ?1",
+            params![id],
+        )?;
+        Ok(())
+    }
+
     /// Creates a local-only label, unless the ceiling is reached or the name is taken.
     pub fn create_label(
         &self,

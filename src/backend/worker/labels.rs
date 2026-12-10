@@ -300,6 +300,10 @@ impl Worker {
                 for chat in touched_chats {
                     self.emit_chat(&chat);
                 }
+                if changed && !self.label_sync.reading {
+                    self.label_sync.wake();
+                    self.pump_labels();
+                }
             }
             Err(error) => {
                 if self.label_sync.reading {
@@ -708,12 +712,8 @@ impl Worker {
         let seen_ids = std::mem::take(&mut self.label_sync.snapshot_seen_ids);
         let snapshot_served = std::mem::take(&mut self.label_sync.snapshot_served);
         self.label_sync.reading = false;
-        let has_synced_labels = self
-            .archive
-            .labels()
-            .map(|labels| labels.iter().any(|label| label.synced))
-            .unwrap_or(true);
-        let ok = complete && !had_error && (snapshot_served || !has_synced_labels);
+        let has_linked_remote_labels = self.archive.has_linked_remote_labels().unwrap_or(true);
+        let ok = complete && !had_error && (snapshot_served || !has_linked_remote_labels);
         if !ok {
             if complete && !had_error && !snapshot_served {
                 log::debug!("regular label snapshot was not served; keeping recovery pending");
@@ -1165,5 +1165,81 @@ mod tests {
         sync.idle = true;
         sync.settle(true, now);
         assert!(sync.ready(now));
+    }
+
+    #[tokio::test]
+    async fn first_synced_list_created_before_empty_snapshot_completes_recovery_and_queues_edit() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        // Create a synced list before the first connection / snapshot completes.
+        worker.create_synced_label("First List".into(), "#4EA8DE".into(), true);
+        assert!(worker.archive.labels_synced_at().unwrap().is_none());
+        assert!(!worker.archive.has_linked_remote_labels().unwrap());
+        assert!(worker.archive.next_queued_label_edit().unwrap().is_none());
+
+        // Phone has no existing label records, so the snapshot completes with snapshot_served = false.
+        worker.label_sync.reading = true;
+        worker.label_sync.snapshot_served = false;
+        worker.labels_read(worker.privacy_generation, true);
+
+        assert!(
+            worker.archive.labels_synced_at().unwrap().is_some(),
+            "empty confirmed snapshot must finish recovery even with pending local synced labels"
+        );
+        assert!(worker.archive.has_linked_remote_labels().unwrap());
+        let queued = worker
+            .archive
+            .next_queued_label_edit()
+            .unwrap()
+            .expect("pending list should be assigned a phone ID and queued");
+        assert_eq!(queued.name, "First List");
+        assert_eq!(queued.remote_id, "1");
+    }
+
+    #[tokio::test]
+    async fn inbound_adoption_while_idle_wakes_label_sync_for_adopted_chats() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        let chat = "15550009@s.whatsapp.net";
+        worker.archive.ensure_chat(chat, "Alice").unwrap();
+        // Legacy pre-sync local label (local_only = 0, remote_id = NULL) with an assigned chat.
+        let label = worker
+            .archive
+            .create_label("Work", "#4EA8DE", 1_000)
+            .unwrap()
+            .expect("create legacy label");
+        worker
+            .archive
+            .mark_label_legacy_adoptable(&label.id)
+            .unwrap();
+        worker
+            .archive
+            .set_chat_labels(chat, std::slice::from_ref(&label.id))
+            .unwrap();
+        worker.archive.finalize_initial_label_sync(2_000).unwrap();
+
+        // Simulate label_sync going idle before a matching phone list arrives.
+        worker.label_sync.idle = true;
+        assert!(!worker.label_sync.ready(Instant::now()));
+
+        worker.label_edit_update(&edit_event(
+            "7",
+            Some("Work"),
+            Some(0),
+            Some(ListType::CUSTOM),
+            false,
+            Some(3_000),
+        ));
+
+        assert!(
+            !worker.label_sync.idle,
+            "inbound adoption must wake label_sync so queued chat assignments can flush"
+        );
+        let assoc = worker
+            .archive
+            .next_queued_label_association()
+            .unwrap()
+            .expect("adopted local chat assignment should be queued");
+        assert_eq!(assoc.remote_id, "7");
+        assert_eq!(assoc.chat, chat);
+        assert!(assoc.labeled);
     }
 }

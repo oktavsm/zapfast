@@ -1,6 +1,6 @@
 ## Custom Build (`feat/custom-builds`): Changelog & Downloads
 
-> Rolling custom build maintained on [`oktavsm/zapfast`](https://github.com/oktavsm/zapfast/tree/feat/custom-builds) on top of upstream [`crmne/zapfast`](https://github.com/crmne/zapfast) (`v0.22.0` + `a37d970`, including `whatsapp-rust` `0.8.0` / `d950e60`, Updates/Status `#1332`, Communities `#1196`, All-account Unread `#1316`, and Camera `#1183`).
+> Rolling custom build maintained on [`oktavsm/zapfast`](https://github.com/oktavsm/zapfast/tree/feat/custom-builds) on top of upstream [`crmne/zapfast`](https://github.com/crmne/zapfast) (`v0.22.0` + `1f1a0e5`, including `whatsapp-rust` `8d17998`, `serde_json 1.0.157`, Updates/Status `#1332`, Communities `#1196`, All-account Unread `#1316`, and Camera `#1183`).
 
 ### Downloads (`custom-latest`)
 
@@ -20,17 +20,16 @@
 | [`crmne/zapfast#1196`](https://github.com/crmne/zapfast/pull/1196) | Dedicated **Communities** tab (`Ctrl+Shift+4`), Announcements & subgroup browsing, header switcher, and name-line community badges | **Landed on upstream `main`** (`07f18d1`) |
 | [`crmne/zapfast#1195`](https://github.com/crmne/zapfast/pull/1195) | Toggleable chat-card label mini-pills, `+N` overflow badge, configurable max pills (`Auto / 1 / 2 / 3`), and zero-clone single-pass pill rendering | Open · Approved · Mergeable (ready to merge) |
 | [`crmne/zapfast#1252`](https://github.com/crmne/zapfast/pull/1252) | Expandable searchable group members view (`View all`, accent-insensitive & phone search, full keyboard navigation) | Open · Approved · Mergeable (ready to merge) |
-| [`crmne/zapfast#1253`](https://github.com/crmne/zapfast/pull/1253) | Full Community management on top of `07f18d1` (create/edit/deactivate communities with patch-only saves, link/create/unlink subgroups, pin/reorder/collapse rows, member & admin actions with refused-member reporting) | Open · Ready · Mergeable (all CI & CodeRabbit review items addressed) |
+| [`crmne/zapfast#1253`](https://github.com/crmne/zapfast/pull/1253) | Full Community management on top of `07f18d1` (create/edit/deactivate communities with patch-only saves, link/create/unlink subgroups, pin/reorder/collapse rows, member & admin actions, `Ctrl+F` Communities search focus) | Open · Approved · Mergeable (ready to merge) |
 | [`crmne/zapfast#1343`](https://github.com/crmne/zapfast/pull/1343) | Bidirectional WhatsApp Custom Lists & Business labels sync (`label_edit`, `label_jid`, `label_reordering`), global ON/OFF toggle, source badges, promote/reorder, and zero idle SQLite polling | Open · Approved · Mergeable (ready to merge) |
-| [`crmne/zapfast#1346`](https://github.com/crmne/zapfast/pull/1346) | Clickable `<` and `>` horizontal scroll buttons on overflowing filter and label chip bars | Open · Approved · Mergeable (ready to merge) |
+| [`crmne/zapfast#1346`](https://github.com/crmne/zapfast/pull/1346) | Clickable & keyboard-accessible `<` and `>` horizontal scroll buttons on overflowing filter and label chip bars | Open · Approved · Mergeable (ready to merge) |
 | [`crmne/zapfast#1168`](https://github.com/crmne/zapfast/pull/1168) + custom enhancements | Audio stickers: playback at 1x speed, auto-stop on scroll/chat switch, forwarding & replies, synced `.ogg` favorite sidecars, picker badge, and sending | Open upstream base (`#1168`) + custom build extensions |
-| [`oxidezap/whatsapp-rust#2234`](https://github.com/oxidezap/whatsapp-rust/pull/2234) (for [`crmne/zapfast#1347`](https://github.com/crmne/zapfast/issues/1347)) | Fixes group sends failing with `code=400, text=bad-request` by switching cold identity bootstrap to WhatsApp Web's `<identity>` IQ and skipping refused members | **Merged upstream** (`oxidezap/whatsapp-rust@d950e60`) · Pinned directly in `feat/custom-builds` |
+| [`oxidezap/whatsapp-rust#2234`](https://github.com/oxidezap/whatsapp-rust/pull/2234) (for [`crmne/zapfast#1347`](https://github.com/crmne/zapfast/issues/1347)) | Fixes group sends failing with `code=400, text=bad-request` by switching cold identity bootstrap to WhatsApp Web's `<identity>` IQ and skipping refused members | **Landed on upstream `main`** (`824b12c` / `whatsapp-rust@8d17998`) |
 
 #### Detailed Changelog
 
-- **Upstream `main` sync (`a37d970`) + official `whatsapp-rust` `d950e60`**
-  - Includes upstream's `whatsapp-rust` 0.8.0+ upgrade (`051f90a`: MLow low-rate call audio, video rotation/depacketizer fixes, Bot placeholders, `Timestamp`, `waproto::protobuf`), plus WhatsApp Status **Updates** page (`#1332`), **Communities** layout polish (`07f18d1`, `Ctrl+Shift+4`), **All-account Unread** (`#1316`), and **Camera photo** capture from the composer (`#1183`).
-  - Pins official [`oxidezap/whatsapp-rust@d950e60`](https://github.com/oxidezap/whatsapp-rust/commit/d950e60f3199533e59fcd8254912558ee6ca96c9) (merged [`#2234`](https://github.com/oxidezap/whatsapp-rust/pull/2234)) so group sends failing with `code=400, text=bad-request` ([`crmne/zapfast#1347`](https://github.com/crmne/zapfast/issues/1347)) are fixed directly from upstream without needing a custom fork.
+- **Upstream `main` sync (`1f1a0e5`)**
+  - Includes upstream's `whatsapp-rust` `8d17998` (`824b12c`, with official `#2234` `<identity>` IQ fix for `400 bad-request` group sends, MLow low-rate call audio, video rotation/depacketizer fixes, Bot placeholders), `serde_json 1.0.157` (`1f1a0e5`), WhatsApp Status **Updates** page (`#1332`), **Communities** layout polish (`07f18d1`, `Ctrl+Shift+4`), **All-account Unread** (`#1316`), and **Camera photo** capture from the composer (`#1183`).
 - **UI & worker performance optimizations**
   - Eliminates per-frame `HashSet` allocations in `communities_unread()`, uses lazy-uniform allocation + binary-search viewport lookup for mixed-height chat rows, removes per-frame `Label` cloning and duplicate text shaping in chat-card label pills, and skips periodic 5-second SQLite polling when WhatsApp Lists sync is idle.
 - **WhatsApp Communities management** ([`crmne/zapfast#1253`](https://github.com/crmne/zapfast/pull/1253))

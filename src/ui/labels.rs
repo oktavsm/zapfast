@@ -304,6 +304,7 @@ pub fn chip_row(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         "label-chips",
         &row,
         super::chats::CHIP_FADE,
+        (Stop::LabelScrollLeft, Stop::LabelScrollRight),
     );
     ui.ctx()
         .data_mut(|data| data.insert_temp(chip_row_id(), row.inner_rect));

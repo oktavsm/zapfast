@@ -899,7 +899,10 @@ shows how many of them are unread; with no chat open, Escape goes back to
 the chats. A chip with unread chats shows how many it has. Click the active
 chip again, or **All**, to see every chat. The filter applies only to this list: search and the archive still show everything.
 ZapFast remembers the chip or label each account last showed and comes back
-to it at the next start.
+to it at the next start. When the filter chips or the label chips below them
+overflow a narrow chat list, clickable left and right arrow buttons appear on
+the overflowing edges (and can also be reached with Tab) to step through the
+row without a horizontal scroll wheel or trackpad.
 As on the phone, the list leaves out people you have never exchanged a
 message or call with, though your phone sends their chats along with the
 others. One stays listed while it is pinned, a favorite, labeled, unread,

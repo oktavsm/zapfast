@@ -52,6 +52,7 @@ pub enum Stop {
     RefreshCommunities,
     Sidebar,
     Search,
+    FilterScrollLeft,
     /// The first chip, All, on the chat list and on the Calls page.
     All,
     /// The Calls page's Missed chip.
@@ -61,9 +62,12 @@ pub enum Stop {
     Favorites,
     Groups,
     Channels,
+    FilterScrollRight,
+    LabelScrollLeft,
     /// One chip in the label row, by its position among the labels.
     Label(u8),
     ManageLabels,
+    LabelScrollRight,
     /// Interactive controls inside the Communities list and overview pane.
     CommunityBack,
     CommunityList(u16),
@@ -136,6 +140,32 @@ pub(crate) fn control(ctx: &Context, stop: Stop) -> Option<Id> {
         .controls
         .into_iter()
         .find_map(|(known, id)| (known == stop).then_some(id))
+}
+
+/// Moves keyboard focus to the nearest registered stop when a focused control
+/// is about to hide (such as an edge scroll button reaching its scroll limit).
+pub(crate) fn focus_neighbor(ctx: &Context, from: Stop, forward: bool) {
+    let target = ctx.data(|data| {
+        let order = data.get_temp::<Order>(order_id())?;
+        if forward {
+            order
+                .controls
+                .iter()
+                .filter(|(stop, _)| *stop > from)
+                .min_by_key(|(stop, _)| *stop)
+                .map(|(_, id)| *id)
+        } else {
+            order
+                .controls
+                .iter()
+                .filter(|(stop, _)| *stop < from)
+                .max_by_key(|(stop, _)| *stop)
+                .map(|(_, id)| *id)
+        }
+    });
+    if let Some(target) = target {
+        ctx.memory_mut(|memory| memory.request_focus(target));
+    }
 }
 
 /// Remembers an icon button by its tooltip, so a scripted demo can find a
