@@ -262,6 +262,10 @@ pub const RTL_SELF_CHAT: [&str; 4] = [
     "הכלב הגדול קפץ מעל החתול והמשיך לרוץ לאורך כל הרחוב עד שהגיע אל הגינה השקטה שליד הבית, ושם נשכב לנוח בצל העץ\nקבענו ב-18:30 ליד ה-Central Park, אל תשכח להביא את ה-laptop ואת המטען כי הפגישה תהיה ארוכה",
 ];
 
+/// Arabic with descenders, a final yeh, and marks above and below its
+/// letters, typed into the fields on the `arabic-fields` page.
+const ARABIC_DRAFT: &str = "ضِيقٌ جُيُوبُ غُيُومٍ";
+
 /// Numbers inside right-to-left text on the `rtl` page: Arabic-Indic and
 /// European digits, a time, and a phone number, each reading left to right.
 const RTL_NUMBERS: &str = "لدي ٤٥ رسالة، الساعة ١٢:٣٠\nعندي 45 رسالة\nاتصل على +00 (00) 00000-0000";
@@ -1705,8 +1709,8 @@ fn message_info_sample(app: &mut App, recorded: bool) {
 }
 
 /// The Updates page's sample: our own post, a person with one post seen
-/// and one new, a new picture, a picture that could not be downloaded, and
-/// a person whose only post was seen.
+/// and one new, a new picture, a picture that could not be downloaded, a
+/// new video, and a person whose only post was seen.
 fn statuses_sample(app: &mut App) {
     use crate::model::StatusUpdate;
     use crate::ui::updates::BACKGROUNDS;
@@ -1748,6 +1752,16 @@ fn statuses_sample(app: &mut App) {
     };
     let mut failed = status("status-katherine", 3, 95, picture(None, None), false);
     failed.download_failed = true;
+    let clip = stock::save(&dir, "demo-video.mp4", stock::VIDEO);
+    let mut clip_media = media("video/mp4", stock::VIDEO.len() as u64, Some(640), Some(360));
+    clip_media.path = Some(clip);
+    let video = Content::Video {
+        caption: Some("Liftoff, seen from the causeway".into()),
+        media: clip_media,
+        seconds: Some(stock::CLIP_SECONDS),
+        gif: false,
+        note: false,
+    };
     app.statuses = vec![
         status(
             "status-mine",
@@ -1778,6 +1792,7 @@ fn statuses_sample(app: &mut App) {
             false,
         ),
         failed,
+        status("status-yael", 7, 40, video, false),
         status("status-margaret", 5, 600, Content::text("Launch day"), true),
     ];
     app.statuses_loaded = true;
@@ -2699,6 +2714,12 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.typing.clear();
                 app.scroll_to_bottom = true;
             }
+            // Arabic, whose marks and descenders reach beyond a Latin line,
+            // in the chat search and the composer (#328).
+            "arabic-fields" => {
+                app.search = ARABIC_DRAFT.into();
+                app.composer = ARABIC_DRAFT.into();
+            }
             "arabic-reply" => {
                 let chat = SAMPLES[0].id;
                 let now = crate::util::now();
@@ -3048,10 +3069,10 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.call_log_loaded = true;
             }
             // The Updates page: the list of posters, the viewer on a text
-            // post, a picture and a picture that failed to download, and the
-            // composer for a new status.
+            // post, a picture, a picture that failed to download and a video,
+            // and the composer for a new status.
             "updates" | "updates-viewer" | "updates-picture" | "updates-retry"
-            | "updates-composer" => {
+            | "updates-video" | "updates-composer" => {
                 statuses_sample(app);
                 match part {
                     "updates-viewer" => {
@@ -3060,6 +3081,11 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     }
                     "updates-picture" => app.status_viewer = Some(SAMPLES[2].id.to_owned()),
                     "updates-retry" => app.status_viewer = Some(SAMPLES[3].id.to_owned()),
+                    "updates-video" => {
+                        app.status_viewer = Some(SAMPLES[7].id.to_owned());
+                        // Screenshots and layout tests stay quiet.
+                        app.video.silence();
+                    }
                     "updates-composer" => {
                         app.status_composing = true;
                         app.status_text = "Off to the launch, back on Monday 🚀".into();
@@ -10520,6 +10546,7 @@ mod tests {
             "chat-search-day",
             "chat-search-rtl",
             "chat-search-accents",
+            "arabic-fields",
             "unread",
             "private",
             "favorites",
@@ -10628,6 +10655,7 @@ mod tests {
             "updates-viewer",
             "updates-picture",
             "updates-retry",
+            "updates-video",
             "updates-composer",
             "pinned",
         ] {
@@ -12291,6 +12319,7 @@ mod tests {
             "updates-viewer",
             "updates-picture",
             "updates-retry",
+            "updates-video",
             "updates-composer",
             "updates-viewer,light",
         ] {
@@ -12315,6 +12344,29 @@ mod tests {
                 assert_eq!(below, left, "{page}");
             }
         }
+    }
+
+    /// A downloaded video status starts playing in its card as soon as the
+    /// viewer reaches it.
+    #[test]
+    fn a_video_status_plays_in_the_viewer() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("updates-video"));
+        // Not only asked for: it decodes and shows a frame.
+        let started = std::time::Instant::now();
+        while app.video.status("status-yael").is_none_or(|status| {
+            status.state != crate::video::State::Playing || status.frame.is_none()
+        }) {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(10),
+                "the clip plays"
+            );
+            render(&mut app, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(app.video_status.as_deref(), Some("status-yael"));
     }
 
     /// A poster's row in Updates puts its picture, name and the line under
@@ -13514,6 +13566,74 @@ mod tests {
             assert!(
                 rect.right() <= viewport.right() && rect.left() >= viewport.left(),
                 "{id} spans {rect:?}, outside the view's {viewport:?}"
+            );
+        }
+    }
+
+    /// A row wider than the message view does not carry the rows after it
+    /// out of the view, on either side: a round video keeps its side in a
+    /// chat squeezed by a wide chat list, and the message under it still
+    /// lands inside (#1368).
+    #[test]
+    fn a_row_wider_than_the_view_keeps_the_rows_after_it_inside() {
+        for own in [false, true] {
+            let mut app = app();
+            app.sidebar_visible = true;
+            app.settings.sidebar_width = 400.0;
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            let chat = sample_ids()[0].to_owned();
+            app.conversations.get_mut(&chat).unwrap().messages = vec![
+                // A round video keeps its side whatever the bubble's width,
+                // so a squeezed view makes this row wider than itself.
+                message(
+                    &chat,
+                    "round-video",
+                    own,
+                    100,
+                    Content::Video {
+                        media: media("video/mp4", 900_000, Some(300), Some(300)),
+                        caption: None,
+                        seconds: Some(3),
+                        gif: false,
+                        note: true,
+                    },
+                ),
+                // On the other side, so a widened left edge shows as a
+                // widened right one does.
+                message(
+                    &chat,
+                    "after-the-wide-row",
+                    !own,
+                    200,
+                    Content::Text {
+                        text: "After the wide row".into(),
+                        preview: None,
+                    },
+                ),
+            ];
+            render_sized(&mut app, &ctx, egui::vec2(660.0, 800.0));
+            let viewport = app
+                .selection_view
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .expect("the message viewport is on screen");
+            assert!(
+                viewport.width() < crate::ui::conversation::NOTE_SIDE,
+                "own={own}: the view is {} wide, not narrower than the round video",
+                viewport.width()
+            );
+            let after = ctx
+                .data(|data| {
+                    data.get_temp::<egui::Rect>(
+                        crate::ui::conversation::bubble_id(&chat, "after-the-wide-row")
+                            .with("rect"),
+                    )
+                })
+                .expect("the row after the wide one is on screen");
+            assert!(
+                after.left() >= viewport.left() - 1.0 && after.right() <= viewport.right() + 1.0,
+                "own={own}: the row after a wide one spans {after:?}, outside the view {viewport:?}"
             );
         }
     }
@@ -19914,6 +20034,85 @@ mod tests {
         assert!(app.reply_to.is_none(), "the click does not start a reply");
     }
 
+    /// The hover controls beside your own bubble float over the chat, not on
+    /// the bubble: in light Messages they were drawn in the bubble's white
+    /// text on their white circles, and showed nothing (#1386).
+    #[test]
+    fn hover_controls_beside_own_messages_read_in_light_messages() {
+        fn flatten(shape: &egui::Shape, into: &mut Vec<egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| flatten(shape, into)),
+                shape => into.push(shape.clone()),
+            }
+        }
+        let mut app = app();
+        apply_flags(&mut app, Some("messages-light"));
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        let palette = crate::theme::Palette::messages_light();
+        assert_eq!(
+            app.palette.bubbles, palette.bubbles,
+            "the demo is in Messages"
+        );
+        assert!(!app.palette.dark, "the demo is in light Messages");
+
+        let chat = sample_ids()[0];
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 780.0));
+        let (bubble, controls) = app.conversations[chat]
+            .messages
+            .iter()
+            .rev()
+            .filter(|message| message.from_me)
+            .find_map(|message| {
+                let id = crate::ui::conversation::bubble_id(chat, &message.id);
+                let bubble = ctx.data(|data| data.get_temp::<egui::Rect>(id.with("rect")))?;
+                let controls =
+                    ctx.data(|data| data.get_temp::<egui::Rect>(id.with("react-rect")))?;
+                screen.contains_rect(controls).then_some((bubble, controls))
+            })
+            .expect("an own message with its hover controls on screen");
+
+        let mut shapes = Vec::new();
+        frame_sized(
+            &mut app,
+            &ctx,
+            780.0,
+            vec![egui::Event::PointerMoved(bubble.center())],
+        );
+        for clipped in frame_sized(&mut app, &ctx, 780.0, Vec::new()) {
+            flatten(&clipped.shape, &mut shapes);
+        }
+        let circle = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Circle(circle) if controls.contains(circle.center) => {
+                    Some(circle.fill)
+                }
+                _ => None,
+            })
+            .expect("the React control's circle is painted");
+        // An icon is a rectangle filled with its texture, tinted.
+        let icon = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Rect(rect)
+                    if rect.fill_texture_id() != egui::TextureId::default()
+                        && controls.contains_rect(rect.rect) =>
+                {
+                    Some(rect.fill)
+                }
+                _ => None,
+            })
+            .expect("the React control's icon is painted");
+        let ratio = crate::theme::contrast(icon, circle);
+        // Icons need 3:1 (WCAG 1.4.11).
+        assert!(
+            ratio >= 3.0,
+            "the icon {icon:?} on its circle {circle:?} reaches only {ratio:.2}:1"
+        );
+    }
+
     /// Forward sits a step past reply and opens the same dialog the context
     /// menu does, for the message it is drawn beside.
     #[test]
@@ -21584,6 +21783,92 @@ mod tests {
                 "the PgUp animation pulled the view back up ({jumped} -> {offset})"
             );
         }
+    }
+
+    /// Opening a short chat with unread messages leaves the view on the
+    /// unread divider, near the top: the phone is asked for older messages
+    /// on its own, and that request stays automatic, so a silent phone is
+    /// not reported 30 seconds later (#1375).
+    #[test]
+    fn the_unread_divider_near_the_top_does_not_ask_the_phone_for_the_reader() {
+        let root = tempfile::Builder::new()
+            .prefix("zapfast-demo-")
+            .tempdir()
+            .unwrap();
+        let (mut app, _events) = App::headless(AppDirs::under(root.path()), Settings::default());
+        ROOTS.with(|roots| roots.borrow_mut().push(root));
+        populate(&mut app);
+        let chat = sample_ids()[0].to_owned();
+        app.open_chat = None;
+        for row in &mut app.chats {
+            row.unread = if row.id == chat { 2 } else { 0 };
+        }
+        let conversation = app.conversations.get_mut(&chat).unwrap();
+        conversation.messages.clear();
+        lengthen_chat(&mut app, &chat, 10, "short");
+        let conversation = app.conversations.get_mut(&chat).unwrap();
+        // The archive holds the whole chat; only the phone may have more.
+        conversation.complete = true;
+        conversation.phone_exhausted = false;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        phone_requests(&app);
+        app.actions
+            .push(crate::model::Action::OpenChat(chat.clone()));
+        let mut requests = Vec::new();
+        for _ in 0..6 {
+            frame_with(&mut app, &ctx, Vec::new());
+            requests.extend(phone_requests(&app));
+        }
+        assert!(
+            app.unread_divider
+                .as_ref()
+                .is_some_and(|divider| divider.placed),
+            "the divider placed the view"
+        );
+        let (offset, _) = scroll_metrics(&ctx, &chat);
+        assert!(offset < 80.0, "the view is near the top: {offset}");
+        assert_eq!(requests, [false], "one automatic request for a short chat");
+        assert!(!app.conversations[&chat].phone_explicit);
+    }
+
+    /// The reader going to the top of a chat the archive holds whole asks
+    /// the phone for older messages as theirs, so a silent phone is reported.
+    #[test]
+    fn the_reader_going_to_the_top_asks_the_phone_explicitly() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let chat = sample_ids()[0].to_owned();
+        for row in &mut app.chats {
+            row.unread = 0;
+        }
+        lengthen_chat(&mut app, &chat, 60, "top");
+        let conversation = app.conversations.get_mut(&chat).unwrap();
+        conversation.complete = true;
+        conversation.phone_exhausted = false;
+        render(&mut app, &ctx);
+        assert_eq!(phone_requests(&app), [false; 0], "nothing asked at the end");
+        press_key(&mut app, &ctx, egui::Key::Home, egui::Modifiers::NONE);
+        settle_key_scroll(&mut app, &ctx);
+        let (offset, _) = scroll_metrics(&ctx, &chat);
+        assert!(offset < 80.0, "at the top: {offset}");
+        assert_eq!(phone_requests(&app), [true]);
+        assert!(app.conversations[&chat].phone_explicit);
+    }
+
+    /// Whether each phone-history request sent since the last call was
+    /// the reader's own.
+    fn phone_requests(app: &App) -> Vec<bool> {
+        app.backend
+            .take_demo_commands()
+            .into_iter()
+            .filter_map(|command| match command {
+                crate::backend::Command::FetchOlder { explicit, .. } => Some(explicit),
+                _ => None,
+            })
+            .collect()
     }
 
     /// A page of older history that lands while the reader is at the top
@@ -24991,6 +25276,165 @@ mod tests {
         }
     }
 
+    /// Arabic in the search field and the composer is painted inside the
+    /// rectangle its editor clips to. The fallback face is enlarged to read
+    /// as large as Latin text, so its letters and marks reach beyond a line
+    /// box of the interface face; an editor that tall cut them off (#328).
+    #[test]
+    fn arabic_in_fields_is_not_clipped() {
+        const DRAFT: &str = super::ARABIC_DRAFT;
+        for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+            let mut app = app();
+            app.search = DRAFT.into();
+            app.composer = DRAFT.into();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            let mut shapes = Vec::new();
+            for _ in 0..4 {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1180.0, 780.0),
+                    )),
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .entry(egui::ViewportId::ROOT)
+                    .or_default()
+                    .native_pixels_per_point = Some(scale);
+                let mut output = ctx.run_ui(input, |ui| {
+                    let ctx = ui.ctx().clone();
+                    app.background_frame(&ctx);
+                    app.frame_ui(ui);
+                });
+                output.textures_delta.clear();
+                shapes = output.shapes;
+            }
+            let mut fields = 0;
+            for clipped in &shapes {
+                for (top, bottom, rect) in painted_ink(std::slice::from_ref(clipped), DRAFT) {
+                    fields += 1;
+                    let clip = clipped.clip_rect;
+                    assert!(
+                        clip.top() <= top && bottom <= clip.bottom(),
+                        "at {scale}x the text at {rect:?} draws from {top} to {bottom}, \
+                         clipped to {clip:?}"
+                    );
+                }
+            }
+            assert_eq!(
+                fields, 2,
+                "the search field and the composer show the draft"
+            );
+        }
+    }
+
+    /// A draft past six lines scrolls, and the line the caret moves to
+    /// keeps its marks and descenders inside the composer's clip: the first
+    /// line at the top of the draft, the last at its end.
+    #[test]
+    fn a_long_arabic_draft_scrolls_without_clipping_its_end_lines() {
+        let draft = [super::ARABIC_DRAFT; 8].join("\n");
+        let rows = |shapes: &[egui::epaint::ClippedShape]| {
+            let mut found = Vec::new();
+            for clipped in shapes {
+                let mut stack = vec![&clipped.shape];
+                while let Some(shape) = stack.pop() {
+                    match shape {
+                        egui::Shape::Vec(shapes) => stack.extend(shapes.iter()),
+                        egui::Shape::Text(text) if text.galley.text() == draft => {
+                            let ink: Vec<(f32, f32)> = text
+                                .galley
+                                .rows
+                                .iter()
+                                .filter_map(|row| {
+                                    row.glyphs
+                                        .iter()
+                                        .filter(|glyph| !glyph.uv_rect.is_nothing())
+                                        .map(|glyph| {
+                                            let top = text.pos.y
+                                                + row.pos.y
+                                                + glyph.pos.y
+                                                + glyph.uv_rect.offset.y;
+                                            (top, top + glyph.uv_rect.size.y)
+                                        })
+                                        .reduce(|(t, b), (top, bottom)| (t.min(top), b.max(bottom)))
+                                })
+                                .collect();
+                            found.push((clipped.clip_rect, ink));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            found
+        };
+        for scale in [1.0_f32, 1.5] {
+            let mut app = app();
+            app.composer = draft.clone();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            let frame = |app: &mut App, events: Vec<egui::Event>| {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1180.0, 780.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .entry(egui::ViewportId::ROOT)
+                    .or_default()
+                    .native_pixels_per_point = Some(scale);
+                let mut output = ctx.run_ui(input, |ui| {
+                    let ctx = ui.ctx().clone();
+                    app.background_frame(&ctx);
+                    app.frame_ui(ui);
+                });
+                output.textures_delta.clear();
+                output.shapes
+            };
+            frame(&mut app, vec![]);
+            ctx.memory_mut(|memory| {
+                memory.request_focus(crate::ui::conversation::composer_id());
+            });
+            for (end, last) in [(egui::Key::Home, false), (egui::Key::End, true)] {
+                // Ctrl+Home and Ctrl+End, as a Windows or Linux keyboard
+                // sends them: egui reads `ctrl` for these keys.
+                let ctrl = egui::Modifiers {
+                    ctrl: true,
+                    command: true,
+                    ..Default::default()
+                };
+                frame(&mut app, vec![key(end, ctrl)]);
+                let mut shapes = Vec::new();
+                // Let the scroll to the caret settle.
+                for _ in 0..30 {
+                    shapes = frame(&mut app, vec![]);
+                }
+                let found = rows(&shapes);
+                assert_eq!(found.len(), 1, "the composer shows the draft once");
+                let (clip, ink) = &found[0];
+                assert_eq!(ink.len(), 8, "the draft lays out as eight lines");
+                let (top, bottom) = if last { ink[7] } else { ink[0] };
+                assert!(
+                    clip.top() <= top && bottom <= clip.bottom(),
+                    "at {scale}x the {} line draws from {top} to {bottom}, clipped to {clip:?}",
+                    if last { "last" } else { "first" }
+                );
+                // The draft scrolls: the other end line is out of view.
+                let (top, bottom) = if last { ink[0] } else { ink[7] };
+                assert!(
+                    bottom < clip.top() || clip.bottom() < top,
+                    "at {scale}x a draft of eight lines scrolls"
+                );
+            }
+        }
+    }
+
     /// A call entry draws as WhatsApp's: the glyph's disc centred on the
     /// title and detail together, the detail under the title at its start,
     /// and the time on the detail's line at the bubble's end, on both sides
@@ -25344,10 +25788,12 @@ mod tests {
                     data.get_temp::<egui::Rect>(crate::ui::conversation::composer_pill_id())
                 })
                 .expect("the composer is drawn");
+            // Where the text was painted: the editor's box adds its margin.
             let text = ctx
-                .read_response(egui::Id::unique("composer-text"))
-                .unwrap()
-                .rect;
+                .data(|data| {
+                    data.get_temp::<egui::Rect>(crate::ui::conversation::composer_text_id())
+                })
+                .expect("the composer publishes its text's place");
             (
                 pill,
                 text,

@@ -553,6 +553,8 @@ back. Clips over 64 MiB are not downloaded.
 
 An audio sticker has a speaker in its corner. Click it to download the
 sticker's sound to the local cache and play it; click again to stop it.
+Opening the sticker large plays its sound too. The sound plays at normal
+speed, sends no played receipt, and does not start the next voice message.
 
 ## Polls
 
@@ -593,6 +595,7 @@ button to send the recording, or Escape or
 the delete button to discard it. ZapFast raises the volume of quiet recordings.
 Starting a reply before recording includes the quoted message.
 When someone else records a voice message, a microphone replaces the typing dots.
+Their next message ends the dots right away, even when WhatsApp's own "stopped typing" update is lost, including while history is still syncing; a message that arrives late leaves a newer typing state alone.
 A voice message or audio file whose download fails says why in its player and
 retries when clicked, and the message keeps its width.
 
@@ -723,10 +726,11 @@ the left and right arrow keys. A post you see on screen is marked seen here,
 and the read receipt goes to the poster when read receipts are on for the
 number and its privacy setting allows them, as for chat messages. A status you
 posted from any of your devices appears under **My status**. A post's picture
-downloads in the background; one that could not be downloaded offers **Try
-again** while the post is live. A video status shows its description: videos
-do not play here yet. Posts older than 24 hours disappear on their own, even
-while the page stays open.
+downloads in the background. A video downloads once you open its post and
+then plays there, with the controls a video in a chat has (pause, seek, sound
+and speed); once it ends, click it to play it again. A picture or video that
+could not be downloaded offers **Try again** while the post is live. Posts
+older than 24 hours disappear on their own, even while the page stays open.
 
 The **New status** button in the list's header opens the composer. Write text
 and pick one of the background colours, or add a picture with the picture

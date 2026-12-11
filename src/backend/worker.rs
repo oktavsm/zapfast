@@ -357,6 +357,10 @@ fn failure_text(locale: crate::i18n::Locale, failure: &str) -> String {
         "No longer available on WhatsApp's servers" => {
             crate::i18n::gettext(locale, "No longer available on WhatsApp's servers")
         }
+        "Still fetching from your phone. Try again in a moment" => crate::i18n::gettext(
+            locale,
+            "Still fetching from your phone. Try again in a moment",
+        ),
         "Upload cancelled" => crate::i18n::gettext(locale, "Upload cancelled"),
         "The application is shutting down" => {
             crate::i18n::gettext(locale, "The application is shutting down")
@@ -7667,8 +7671,12 @@ impl Worker {
             .flatten()
             .unwrap_or(message);
         self.polish(&mut stored);
-        // Notify only for live incoming messages, not history replay.
-        let incoming = (unread && !self.syncing).then(|| stored.clone());
+        // Every live incoming message reaches the interface, read or not, so
+        // its sender's typing state ends; only an unread one outside the
+        // history's quiet window notifies. A message delayed in that window
+        // still ends the dots.
+        let notify = unread && !self.syncing;
+        let incoming = (is_new && !stored.from_me).then(|| stored.clone());
         self.emit(Event::Messages {
             chat: chat.clone(),
             messages: vec![stored],
@@ -7686,6 +7694,7 @@ impl Worker {
             self.emit(Event::Incoming {
                 chat,
                 message: Box::new(message),
+                notify,
             });
         }
     }
@@ -8983,7 +8992,7 @@ impl Worker {
                 sender,
                 receipts,
             } => self.mark_status_viewed(id, sender, receipts),
-            Command::RetryStatusImage { id } => self.retry_status_image(id),
+            Command::FetchStatusMedia { id } => self.fetch_status_media(id),
             Command::StatusPosted {
                 session,
                 attempt,
@@ -15254,16 +15263,30 @@ fn extension_for(mime: &str, file_name: Option<&str>) -> String {
     })
 }
 
+/// The most bytes a media file's name keeps before its extension. Linux and
+/// macOS allow 255 bytes in one name (Windows 255 UTF-16 units, which a name
+/// never has more of than UTF-8 bytes), and it must still fit with a `.` and
+/// a validated extension (17 bytes at most), a ` (999)` copy number from
+/// `publish_beside` (6), and the hidden staging file's `.` and
+/// `.{16 hex digits}.part` (23).
+const MAX_STEM_BYTES: usize = 200;
+
+/// Cuts `text` to at most `max` bytes, never inside a character.
+fn cut_to_bytes(text: &mut String, max: usize) {
+    text.truncate(text.floor_char_boundary(max));
+}
+
 /// A document's own name in the reader's download folder, made safe for
 /// every platform's file system: no path, no characters Windows refuses, no
-/// device names, no leading dot, at most 120 characters before a validated
-/// extension. `None` when nothing of the name is left.
+/// device names, no leading dot, at most 120 characters and
+/// `MAX_STEM_BYTES` bytes before a validated extension. `None` when nothing
+/// of the name is left.
 fn named_media_path(dir: &Path, mime: &str, file_name: &str) -> Option<PathBuf> {
     let extension = extension_for(mime, Some(file_name));
     // Only the last component of whatever path the sender's name holds.
     let name = file_name.rsplit(['/', '\\']).next().unwrap_or_default();
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-    let stem: String = stem
+    let mut stem: String = stem
         .chars()
         .map(|c| {
             if c.is_control()
@@ -15277,6 +15300,9 @@ fn named_media_path(dir: &Path, mime: &str, file_name: &str) -> Option<PathBuf> 
         })
         .take(120)
         .collect();
+    // Chinese, Japanese and Korean characters take three bytes each and emoji
+    // four, so 120 of them would not fit.
+    cut_to_bytes(&mut stem, MAX_STEM_BYTES);
     let stem = stem
         .trim_start_matches(['.', ' '])
         .trim_end_matches(['.', ' ']);
@@ -15299,7 +15325,14 @@ fn named_media_path(dir: &Path, mime: &str, file_name: &str) -> Option<PathBuf> 
 fn media_path(dir: &Path, chat: &str, id: &str, mime: &str, file_name: Option<&str>) -> PathBuf {
     let extension = extension_for(mime, file_name);
     let stem = match file_name.and_then(|name| Path::new(name).file_stem()?.to_str()) {
-        Some(name) => format!("{}-{}", sanitize(id), sanitize(name)),
+        Some(name) => {
+            // A sender's document name can be any length, so only it is cut:
+            // the id stays whole and keeps every message's file its own.
+            let id = sanitize(id);
+            let mut name = sanitize(name);
+            cut_to_bytes(&mut name, MAX_STEM_BYTES.saturating_sub(id.len() + 1));
+            format!("{id}-{name}")
+        }
         None => format!("{}-{}", sanitize(chat), sanitize(id)),
     };
     // The stem contains only ASCII alphanumerics, '_' and '-', and the validated
@@ -19060,6 +19093,67 @@ mod tests {
         ] {
             let path = named(hostile).unwrap();
             assert_eq!(path.parent(), Some(dir), "{hostile}");
+        }
+    }
+
+    /// Every name a download writes (the file, a numbered copy beside it, and
+    /// its hidden `.part` staging file) must fit the 255 bytes Linux and macOS
+    /// allow in one name, or the download fails with "File name too long".
+    #[test]
+    fn long_document_names_fit_the_file_system() {
+        const NAME_MAX: usize = 255;
+        let dir = Path::new("/downloads");
+        let id = "3EB0C431C26A1916E9A5F2";
+        let names = [
+            "a".repeat(300) + ".pdf",
+            // 3 bytes a character in UTF-8.
+            "報告書".repeat(40) + ".pdf",
+            // 4 bytes a character in UTF-8.
+            "📄".repeat(120) + ".pdf",
+        ];
+        let mut too_long = Vec::new();
+        for name in &names {
+            let paths = [
+                (
+                    "cache",
+                    media_path(dir, "1@s.whatsapp.net", id, "application/pdf", Some(name)),
+                ),
+                (
+                    "download folder",
+                    named_media_path(dir, "application/pdf", name).expect("a name is left"),
+                ),
+            ];
+            for (kind, path) in paths {
+                for candidate in [
+                    path.clone(),
+                    numbered_path(&path, 999),
+                    temporary_attachment_path(&numbered_path(&path, 999)),
+                ] {
+                    let bytes = candidate.file_name().unwrap().len();
+                    if bytes > NAME_MAX {
+                        too_long.push(format!(
+                            "{kind}: a {}-character name became {bytes} bytes",
+                            name.chars().count()
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(too_long.is_empty(), "{}", too_long.join("\n"));
+
+        // Cutting never touches the id, so two messages keep two files.
+        let long_id = "A".repeat(220);
+        for name in [None, Some(names[0].as_str())] {
+            let path = |last| {
+                media_path(
+                    dir,
+                    "1@s.whatsapp.net",
+                    &format!("{long_id}{last}"),
+                    "application/pdf",
+                    name,
+                )
+            };
+            assert_ne!(path('1'), path('2'), "{name:?}");
         }
     }
 
@@ -27778,6 +27872,42 @@ mod receipt_tests {
         );
     }
 
+    /// A message the phone already read still reaches the interface, without
+    /// notifying, so its sender's typing state ends.
+    #[test]
+    fn a_read_message_still_ends_its_senders_typing_state() {
+        let (mut worker, events, _inbox, _wa) = worker();
+        worker.store_message(own_message("reply", 200), None, None);
+        while events.try_recv().is_ok() {}
+        worker.store_message(incoming("late", 150), None, None);
+        let notifies: Vec<bool> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Incoming { notify, .. } => Some(notify),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notifies, vec![false], "read on the phone: no notification");
+    }
+
+    /// A live message during history sync is still an arrival: it ends the
+    /// sender's typing state, while the quiet window keeps it from notifying.
+    #[test]
+    fn a_message_during_history_sync_still_ends_its_senders_typing_state() {
+        let (mut worker, events, _inbox, _wa) = worker();
+        worker.set_syncing(true);
+        while events.try_recv().is_ok() {}
+        worker.store_message(incoming("live", 300), None, None);
+        let notifies: Vec<bool> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Incoming { notify, .. } => Some(notify),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notifies, vec![false], "the history window stays quiet");
+    }
+
     #[test]
     fn replying_on_the_phone_reads_only_preceding_messages() {
         let (mut worker, events, _inbox, _wa) = worker();
@@ -27804,7 +27934,8 @@ mod receipt_tests {
         assert!(
             !events
                 .try_iter()
-                .any(|event| matches!(event, Event::Incoming { .. }))
+                .any(|event| matches!(event, Event::Incoming { notify: true, .. })),
+            "a late message does not notify"
         );
     }
 
