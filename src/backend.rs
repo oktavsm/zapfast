@@ -1353,6 +1353,7 @@ pub enum Command {
         session: u64,
         request: u64,
         community: ChatId,
+        linked_ids: Vec<ChatId>,
         linked: usize,
         failed: usize,
         error: Option<String>,
@@ -1370,6 +1371,8 @@ pub enum Command {
         request: u64,
         community: ChatId,
         subgroup: Option<ChatId>,
+        name: Option<String>,
+        participant_count: Option<u32>,
         error: Option<String>,
     },
     /// Unlinks a subgroup from its community.
