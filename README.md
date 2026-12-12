@@ -1,6 +1,6 @@
 ## Custom Build (`feat/custom-builds`): Changelog & Downloads
 
-> Rolling custom build maintained on [`oktavsm/zapfast`](https://github.com/oktavsm/zapfast/tree/feat/custom-builds) on top of upstream [`crmne/zapfast`](https://github.com/crmne/zapfast) (`v0.22.0` + `1f1a0e5`, including `whatsapp-rust` `8d17998`, `serde_json 1.0.157`, Updates/Status `#1332`, Communities `#1196`, All-account Unread `#1316`, and Camera `#1183`).
+> Rolling custom build maintained on [`oktavsm/zapfast`](https://github.com/oktavsm/zapfast/tree/feat/custom-builds) on top of upstream [`crmne/zapfast`](https://github.com/crmne/zapfast) (`v0.22.0` + `2f1f6d3`, including `whatsapp-rust` `8d17998`, `serde_json 1.0.157`, Updates/Status `#1332`, Communities `#1196`, All-account Unread `#1316`, and Camera `#1183`).
 
 ### Downloads (`custom-latest`)
 
@@ -23,12 +23,13 @@
 | [`crmne/zapfast#1253`](https://github.com/crmne/zapfast/pull/1253) | Full Community management on top of `07f18d1` (create/edit/deactivate communities with patch-only saves, link/create/unlink subgroups, pin/reorder/collapse rows, member & admin actions, `Ctrl+F` Communities search focus) | Open · Approved · Mergeable (ready to merge) |
 | [`crmne/zapfast#1343`](https://github.com/crmne/zapfast/pull/1343) | Bidirectional WhatsApp Custom Lists & Business labels sync (`label_edit`, `label_jid`, `label_reordering`), global ON/OFF toggle, source badges, promote/reorder, and zero idle SQLite polling | Open · Approved · Mergeable (ready to merge) |
 | [`crmne/zapfast#1346`](https://github.com/crmne/zapfast/pull/1346) | Clickable & keyboard-accessible `<` and `>` horizontal scroll buttons on overflowing filter and label chip bars | Open · Approved · Mergeable (ready to merge) |
+| [`crmne/zapfast#1426`](https://github.com/crmne/zapfast/pull/1426) | Keep unlinked / newly added accounts on the QR login screen, add 15s `Command::Unlink` timeout fallback, and retry `session.db` cleanup on Windows file locks | Open · Mergeable |
 | [`crmne/zapfast#1168`](https://github.com/crmne/zapfast/pull/1168) + custom enhancements | Audio stickers: playback at 1x speed, auto-stop on scroll/chat switch, forwarding & replies, synced `.ogg` favorite sidecars, picker badge, and sending | Open upstream base (`#1168`) + custom build extensions |
 | [`oxidezap/whatsapp-rust#2234`](https://github.com/oxidezap/whatsapp-rust/pull/2234) (for [`crmne/zapfast#1347`](https://github.com/crmne/zapfast/issues/1347)) | Fixes group sends failing with `code=400, text=bad-request` by switching cold identity bootstrap to WhatsApp Web's `<identity>` IQ and skipping refused members | **Landed on upstream `main`** (`824b12c` / `whatsapp-rust@8d17998`) |
 
 #### Detailed Changelog
 
-- **Upstream `main` sync (`1f1a0e5`)**
+- **Upstream `main` sync (`2f1f6d3`)**
   - Includes upstream's `whatsapp-rust` `8d17998` (`824b12c`, with official `#2234` `<identity>` IQ fix for `400 bad-request` group sends, MLow low-rate call audio, video rotation/depacketizer fixes, Bot placeholders), `serde_json 1.0.157` (`1f1a0e5`), WhatsApp Status **Updates** page (`#1332`), **Communities** layout polish (`07f18d1`, `Ctrl+Shift+4`), **All-account Unread** (`#1316`), and **Camera photo** capture from the composer (`#1183`).
 - **UI & worker performance optimizations**
   - Eliminates per-frame `HashSet` allocations in `communities_unread()`, uses lazy-uniform allocation + binary-search viewport lookup for mixed-height chat rows, removes per-frame `Label` cloning and duplicate text shaping in chat-card label pills, and skips periodic 5-second SQLite polling when WhatsApp Lists sync is idle.

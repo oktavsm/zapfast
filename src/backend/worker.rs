@@ -902,6 +902,49 @@ fn discard_attachment_staging(dir: &Path) {
     }
 }
 
+async fn retry_io<F>(attempts: usize, delay: Duration, mut op: F) -> io::Result<()>
+where
+    F: FnMut() -> io::Result<()>,
+{
+    let attempts = attempts.max(1);
+    let mut last_error = None;
+    for attempt in 0..attempts {
+        match op() {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                last_error = Some(error);
+                if attempt + 1 < attempts {
+                    tokio::time::sleep(delay).await;
+                }
+            }
+        }
+    }
+    Err(last_error.expect("at least one attempt runs"))
+}
+
+fn remove_session_files_once(session: &Path) -> io::Result<()> {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let mut path = session.as_os_str().to_os_string();
+        path.push(suffix);
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+/// Removes `session.db` and its SQLite side files, retrying briefly for
+/// handles that a stopping bot task releases moments after shutdown (on
+/// Windows a still-open file refuses deletion with a sharing violation).
+async fn remove_session_files(session: &Path) -> io::Result<()> {
+    retry_io(10, Duration::from_millis(100), || {
+        remove_session_files_once(session)
+    })
+    .await
+}
+
 /// WhatsApp keeps at most three pinned chats without WhatsApp Plus, and
 /// replaces an existing pin on the phone when a linked device adds a fourth.
 pub const PINNED_CHATS: usize = 3;
@@ -1376,6 +1419,7 @@ pub async fn run(
         lid_to_pn: HashMap::new(),
         contacts: HashMap::new(),
         status: LinkStatus::Starting,
+        pending_session_clear: false,
         pairing_phone: None,
         pair_code: None,
         qr: None,
@@ -1992,6 +2036,10 @@ struct Worker {
     lid_to_pn: HashMap<String, String>,
     contacts: HashMap<String, Contact>,
     status: LinkStatus,
+    /// Set when `on_logged_out` could not delete `session.db` (e.g. a brief
+    /// Windows file-sharing lock after shutdown) so `start_bot` retries
+    /// removal instead of reopening the departed session.
+    pending_session_clear: bool,
     pairing_phone: Option<String>,
     pair_code: Option<String>,
     qr: Option<String>,
@@ -4443,20 +4491,6 @@ impl Worker {
         std::fs::write(sentinel, b"1")
     }
 
-    fn remove_session_files(&self) -> std::io::Result<()> {
-        let session = self.dirs.session_db();
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            let mut path = session.clone().into_os_string();
-            path.push(suffix);
-            match std::fs::remove_file(path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(())
-    }
-
     fn clear_archive_clear_pending(&mut self) -> std::io::Result<()> {
         match std::fs::remove_file(self.archive_clear_sentinel()) {
             Ok(()) => {}
@@ -4474,7 +4508,7 @@ impl Worker {
             }
             match self.archive.clear() {
                 Ok(()) => {
-                    if let Err(error) = self.remove_session_files() {
+                    if let Err(error) = remove_session_files(&self.dirs.session_db()).await {
                         log::warn!("could not remove departed session files: {error}");
                         self.set_status(LinkStatus::Failed(
                             crate::i18n::gettext(
@@ -4485,6 +4519,7 @@ impl Worker {
                         ));
                         return;
                     }
+                    self.pending_session_clear = false;
                     let _ = std::fs::remove_dir_all(self.dirs.avatar_cache_dir());
                     let _ = std::fs::remove_dir_all(self.dirs.media_cache_dir());
                     if let Err(error) = self.clear_archive_clear_pending() {
@@ -4511,6 +4546,22 @@ impl Worker {
             }
         }
         let path = self.dirs.session_db();
+        if self.pending_session_clear {
+            match remove_session_files(&path).await {
+                Ok(()) => self.pending_session_clear = false,
+                Err(error) => {
+                    log::warn!("could not remove departed session files: {error}");
+                    self.set_status(LinkStatus::Failed(
+                        crate::i18n::gettext(
+                            self.locale,
+                            "Could not clear the previous session: {error}",
+                        )
+                        .replace("{error}", &error.to_string()),
+                    ));
+                    return;
+                }
+            }
+        }
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -4564,9 +4615,19 @@ impl Worker {
         match bot {
             Ok(bot) => {
                 let handle = bot.spawn();
-                self.client = Some(handle.client());
+                let client = handle.client();
+                // An unregistered device store has no paired phone yet;
+                // reporting `Connecting` flips `is_linked()` true and kicks
+                // the window out of the linking screen onto an empty chat
+                // list before a QR code arrives (or if the link drops).
+                let status = if client.pn().is_some() {
+                    LinkStatus::Connecting
+                } else {
+                    self.unlinked()
+                };
+                self.client = Some(client);
                 self.handle = Some(handle);
-                self.set_status(LinkStatus::Connecting);
+                self.set_status(status);
             }
             Err(error) => self.set_status(LinkStatus::Failed(
                 crate::i18n::gettext(self.locale, "Could not start WhatsApp: {error}")
@@ -6260,10 +6321,14 @@ impl Worker {
         self.pairing_phone = None;
         self.set_syncing(false);
         let session_removed = if sentinel_written {
-            match self.remove_session_files() {
-                Ok(()) => true,
+            match remove_session_files(&self.dirs.session_db()).await {
+                Ok(()) => {
+                    self.pending_session_clear = false;
+                    true
+                }
                 Err(error) => {
                     log::warn!("could not remove departed session files: {error}");
+                    self.pending_session_clear = true;
                     false
                 }
             }
@@ -10865,16 +10930,29 @@ impl Worker {
                 }
             },
             Command::Unlink => {
-                if let Some(client) = self.client.clone() {
+                let fallback_logout = if let Some(client) = self.client.clone() {
                     // The logged-out event clears this side either way; a
                     // phone that never confirmed may still list the device.
-                    let report = client.logout().await;
-                    if let whatsapp_rust::DeregistrationOutcome::Failed { source } =
-                        &report.deregistration
-                    {
-                        log::warn!("the phone did not confirm the unlink: {source}");
+                    // A dead link that never answers must not stall the worker.
+                    match tokio::time::timeout(Duration::from_secs(15), client.logout()).await {
+                        Ok(report) => {
+                            if let whatsapp_rust::DeregistrationOutcome::Failed { source } =
+                                &report.deregistration
+                            {
+                                log::warn!("the phone did not confirm the unlink: {source}");
+                            }
+                            false
+                        }
+                        Err(_) => {
+                            log::warn!("unlinking timed out; clearing the local session");
+                            true
+                        }
                     }
                 } else {
+                    true
+                };
+                // Drop `client` before `on_logged_out` deletes `session.db`.
+                if fallback_logout {
                     self.on_logged_out().await;
                 }
             }
@@ -24145,6 +24223,7 @@ mod receipt_tests {
             lid_to_pn: HashMap::new(),
             contacts: HashMap::new(),
             status: LinkStatus::Connected,
+            pending_session_clear: false,
             pairing_phone: None,
             pair_code: None,
             qr: None,
@@ -27404,6 +27483,187 @@ mod receipt_tests {
             .await;
         assert_eq!(worker.pairing_phone.as_deref(), None);
         assert!(matches!(commands.try_recv(), Ok(Command::Relink)));
+    }
+
+    /// Starting the bot for a fresh or freshly unlinked session must stay
+    /// unlinked until a QR code or pairing succeeds; emitting `Connecting`
+    /// flips `is_linked()` true and kicks the window onto an empty chat list
+    /// with no way to link WhatsApp.
+    #[tokio::test]
+    async fn unlinked_start_bot_stays_unlinked_and_ignores_disconnects() {
+        let (mut worker, events, _commands, _wa) = worker();
+        worker.start_bot().await;
+        assert!(
+            matches!(
+                worker.status,
+                LinkStatus::Unlinked {
+                    qr: None,
+                    pair_code: None,
+                    pairing_phone: None,
+                }
+            ),
+            "fresh session must stay unlinked, got {:?}",
+            worker.status
+        );
+        let links: Vec<_> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Link(status) => Some(status),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !links
+                .iter()
+                .any(|status| matches!(status, LinkStatus::Connecting)),
+            "fresh session must not emit Connecting before pairing: {links:?}"
+        );
+
+        worker
+            .handle_wa_event(Arc::new(wa_events::Event::Disconnected(
+                wa_events::Disconnected::builder()
+                    .reason(whatsapp_rust::wacore::net::DisconnectReason::StreamEnded)
+                    .build(),
+            )))
+            .await;
+        assert!(
+            matches!(worker.status, LinkStatus::Unlinked { .. }),
+            "a disconnect before pairing must keep the login screen, got {:?}",
+            worker.status
+        );
+        worker.stop_bot().await;
+    }
+
+    /// A session store that already holds a registered device starts in
+    /// `Connecting` so the user keeps access to their local archive while
+    /// reconnecting.
+    #[tokio::test]
+    async fn registered_session_start_bot_enters_connecting() {
+        use whatsapp_rust::wacore::store::traits::DeviceStore as _;
+
+        let (mut worker, _events, _commands, _wa) = worker();
+        let path = worker.dirs.session_db();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let store = device_store::open(worker.locale, &path).await.unwrap();
+        let mut device = store.load().await.unwrap().unwrap_or_default();
+        device.pn = Some("15550001111@s.whatsapp.net".parse().unwrap());
+        store.save(&device).await.unwrap();
+        drop(store);
+
+        worker.start_bot().await;
+        assert!(
+            matches!(worker.status, LinkStatus::Connecting),
+            "registered session must enter Connecting, got {:?}",
+            worker.status
+        );
+        worker.stop_bot().await;
+    }
+
+    /// After `on_logged_out`, restarting the bot must emit `LoggedOut` and
+    /// remain unlinked instead of jumping back to `Connecting`.
+    #[tokio::test]
+    async fn on_logged_out_stays_unlinked_after_restarting_bot() {
+        let (mut worker, events, _commands, _wa) = worker();
+        worker.status = LinkStatus::Connected;
+        worker.on_logged_out().await;
+        let links: Vec<_> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Link(status) => Some(status),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            links
+                .iter()
+                .any(|status| matches!(status, LinkStatus::LoggedOut)),
+            "logout must emit LoggedOut: {links:?}"
+        );
+        assert!(
+            !links
+                .iter()
+                .any(|status| matches!(status, LinkStatus::Connecting)),
+            "logout restart must not emit Connecting: {links:?}"
+        );
+        assert!(
+            matches!(
+                worker.status,
+                LinkStatus::Unlinked {
+                    qr: None,
+                    pair_code: None,
+                    pairing_phone: None,
+                }
+            ),
+            "logout restart must end in Unlinked, got {:?}",
+            worker.status
+        );
+        worker.stop_bot().await;
+    }
+
+    /// Transient file-removal errors (such as a brief Windows sharing
+    /// violation right after stopping the bot) are retried before giving up.
+    #[tokio::test]
+    async fn retry_io_recovers_from_transient_errors_and_surfaces_permanent_ones() {
+        let mut attempts = 0;
+        let recovered = retry_io(4, Duration::from_millis(1), || {
+            attempts += 1;
+            if attempts < 3 {
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "sharing violation",
+                ))
+            } else {
+                Ok(())
+            }
+        })
+        .await;
+        assert!(recovered.is_ok());
+        assert_eq!(attempts, 3);
+
+        let mut tries = 0;
+        let exhausted = retry_io(3, Duration::from_millis(1), || {
+            tries += 1;
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "still locked",
+            ))
+        })
+        .await;
+        assert!(exhausted.is_err());
+        assert_eq!(tries, 3);
+    }
+
+    /// When a previous logout could not delete `session.db`, retrying
+    /// `start_bot` removes the stale session first instead of reopening it.
+    #[tokio::test]
+    async fn pending_session_clear_removes_stale_session_before_starting_bot() {
+        use whatsapp_rust::wacore::store::traits::DeviceStore as _;
+
+        let (mut worker, _events, _commands, _wa) = worker();
+        let path = worker.dirs.session_db();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let store = device_store::open(worker.locale, &path).await.unwrap();
+        let mut device = store.load().await.unwrap().unwrap_or_default();
+        device.pn = Some("15550001111@s.whatsapp.net".parse().unwrap());
+        store.save(&device).await.unwrap();
+        drop(store);
+
+        worker.pending_session_clear = true;
+        worker.start_bot().await;
+        assert!(!worker.pending_session_clear);
+        assert!(
+            matches!(
+                worker.status,
+                LinkStatus::Unlinked {
+                    qr: None,
+                    pair_code: None,
+                    pairing_phone: None,
+                }
+            ),
+            "retrying after pending session clear must start unlinked, got {:?}",
+            worker.status
+        );
+        worker.stop_bot().await;
     }
 
     #[test]
