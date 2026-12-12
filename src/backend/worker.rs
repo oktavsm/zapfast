@@ -1365,7 +1365,7 @@ pub async fn run(
         phone_unarchive_unread,
         link_previews_disabled,
         link_previews_unknown,
-    ) = if pending_archive_clear {
+    ) = if pending_archive_clear || pending_session_clear {
         (false, false, None, false, true, true)
     } else {
         (
@@ -1383,7 +1383,7 @@ pub async fn run(
         privacy_ready: privacy_confirmed,
         privacy_confirmed,
         privacy_snapshot,
-        privacy_reveal_at: (!privacy_confirmed && !pending_archive_clear)
+        privacy_reveal_at: (!privacy_confirmed && !pending_archive_clear && !pending_session_clear)
             .then(|| Instant::now() + PRIVACY_GRACE),
         privacy_attempts: 0,
         privacy_warned: false,
@@ -1507,7 +1507,7 @@ pub async fn run(
         link_watch: Default::default(),
         forward_queue: None,
     };
-    if !worker.pending_archive_clear {
+    if !worker.pending_archive_clear && !worker.pending_session_clear {
         worker.load_state();
         worker.backfill();
         worker.backfill_wrapped_stickers();
@@ -4581,32 +4581,45 @@ impl Worker {
         }
         let path = self.dirs.session_db();
         if self.pending_session_clear || self.session_clear_sentinel().exists() {
-            match remove_session_files(&path).await {
-                Ok(()) => {
-                    if let Err(error) = self.clear_session_clear_pending() {
-                        log::warn!("could not clear session cleanup marker: {error}");
-                        self.set_status(LinkStatus::Failed(
-                            crate::i18n::gettext(
-                                self.locale,
-                                "Could not clear the previous session: {error}",
-                            )
-                            .replace("{error}", &error.to_string()),
-                        ));
-                        return;
-                    }
-                }
-                Err(error) => {
-                    log::warn!("could not remove departed session files: {error}");
-                    self.set_status(LinkStatus::Failed(
-                        crate::i18n::gettext(
-                            self.locale,
-                            "Could not clear the previous session: {error}",
-                        )
-                        .replace("{error}", &error.to_string()),
-                    ));
-                    return;
-                }
+            if let Err(error) = self.archive.clear() {
+                log::warn!("could not clear the archive: {error}");
+                self.set_status(LinkStatus::Failed(
+                    crate::i18n::gettext(
+                        self.locale,
+                        "Could not clear the previous session: {error}",
+                    )
+                    .replace("{error}", &error.to_string()),
+                ));
+                return;
             }
+            if let Err(error) = remove_session_files(&path).await {
+                log::warn!("could not remove departed session files: {error}");
+                self.set_status(LinkStatus::Failed(
+                    crate::i18n::gettext(
+                        self.locale,
+                        "Could not clear the previous session: {error}",
+                    )
+                    .replace("{error}", &error.to_string()),
+                ));
+                return;
+            }
+            let _ = std::fs::remove_dir_all(self.dirs.avatar_cache_dir());
+            let _ = std::fs::remove_dir_all(self.dirs.media_cache_dir());
+            if let Err(error) = self.clear_session_clear_pending() {
+                log::warn!("could not clear session cleanup marker: {error}");
+                self.set_status(LinkStatus::Failed(
+                    crate::i18n::gettext(
+                        self.locale,
+                        "Could not clear the previous session: {error}",
+                    )
+                    .replace("{error}", &error.to_string()),
+                ));
+                return;
+            }
+            self.emit(Event::Chats(Vec::new()));
+            self.emit_labels();
+            self.emit_communities();
+            self.emit(Event::Drafts(Vec::new()));
         }
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -6319,7 +6332,16 @@ impl Worker {
                 false
             }
         };
-        let archive_cleared = if sentinel_written {
+        let session_removed = match remove_session_files(&self.dirs.session_db()).await {
+            Ok(()) => true,
+            Err(error) => {
+                log::warn!("could not remove departed session files: {error}");
+                self.pending_session_clear = true;
+                false
+            }
+        };
+        let can_clear_local = sentinel_written || session_sentinel_written || session_removed;
+        let archive_cleared = if can_clear_local {
             match self.archive.clear() {
                 Ok(()) => true,
                 Err(error) => {
@@ -6373,36 +6395,41 @@ impl Worker {
         self.pair_code = None;
         self.pairing_phone = None;
         self.set_syncing(false);
-        let session_removed = if sentinel_written && session_sentinel_written {
-            match remove_session_files(&self.dirs.session_db()).await {
-                Ok(()) => match self.clear_session_clear_pending() {
-                    Ok(()) => true,
-                    Err(error) => {
-                        log::warn!("could not clear session cleanup marker: {error}");
-                        false
-                    }
-                },
-                Err(error) => {
-                    log::warn!("could not remove departed session files: {error}");
-                    self.pending_session_clear = true;
-                    false
-                }
-            }
-        } else {
-            false
-        };
-        if sentinel_written {
+        if can_clear_local {
             let _ = std::fs::remove_dir_all(self.dirs.avatar_cache_dir());
             let _ = std::fs::remove_dir_all(self.dirs.media_cache_dir());
         }
-        let clear_ok = if sentinel_written && archive_cleared && session_removed {
-            if self.batch_depth == 0 {
-                match self.clear_archive_clear_pending() {
+        let session_marker_cleared = if session_removed && archive_cleared {
+            if session_sentinel_written {
+                match self.clear_session_clear_pending() {
                     Ok(()) => true,
                     Err(error) => {
-                        log::warn!("could not clear archive cleanup marker: {error}");
+                        log::warn!("could not clear session cleanup marker: {error}");
+                        self.pending_session_clear = true;
                         false
                     }
+                }
+            } else {
+                self.pending_session_clear = false;
+                true
+            }
+        } else {
+            self.pending_session_clear = true;
+            false
+        };
+        let clear_ok = if archive_cleared && session_removed && session_marker_cleared {
+            if self.batch_depth == 0 {
+                if sentinel_written {
+                    match self.clear_archive_clear_pending() {
+                        Ok(()) => true,
+                        Err(error) => {
+                            log::warn!("could not clear archive cleanup marker: {error}");
+                            false
+                        }
+                    }
+                } else {
+                    self.pending_archive_clear = false;
+                    true
                 }
             } else {
                 true
@@ -27709,6 +27736,12 @@ mod receipt_tests {
         store.save(&device).await.unwrap();
         drop(store);
 
+        // Seed a prior-account chat so recovery must clear both archive and
+        // session before opening a fresh device store.
+        let prior_chat = Chat::new("15550009999@s.whatsapp.net".into(), "Prior Account".into());
+        worker.archive.upsert_chat(&prior_chat).unwrap();
+        assert_eq!(worker.archive.chats().unwrap().len(), 1);
+
         // Simulate a fresh worker after restart: only the on-disk marker exists.
         let sentinel = worker.session_clear_sentinel();
         std::fs::write(&sentinel, b"1").unwrap();
@@ -27719,7 +27752,11 @@ mod receipt_tests {
         assert!(!worker.pending_session_clear);
         assert!(
             !sentinel.exists(),
-            "cleanup marker clears once session is removed"
+            "cleanup marker clears once session and archive are removed"
+        );
+        assert!(
+            worker.archive.chats().unwrap().is_empty(),
+            "prior-account archive chats must be cleared during recovery"
         );
         assert!(
             matches!(
