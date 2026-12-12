@@ -1356,8 +1356,8 @@ pub async fn run(
             && archive
                 .set_meta(star_recovery::STARS_RECOVERED, "complete")
                 .is_ok());
-    let pending_archive_clear = dirs.state.join("archive-clear-pending").exists();
-    let pending_session_clear = dirs.state.join("session-clear-pending").exists();
+    let pending_archive_clear = dirs.state.join("archive-clear-pending").is_file();
+    let pending_session_clear = dirs.state.join("session-clear-pending").is_file();
     let (
         privacy_confirmed,
         privacy_snapshot,
@@ -4580,7 +4580,7 @@ impl Worker {
             }
         }
         let path = self.dirs.session_db();
-        if self.pending_session_clear || self.session_clear_sentinel().exists() {
+        if self.pending_session_clear || self.session_clear_sentinel().is_file() {
             if let Err(error) = self.archive.clear() {
                 log::warn!("could not clear the archive: {error}");
                 self.set_status(LinkStatus::Failed(
@@ -6340,17 +6340,23 @@ impl Worker {
                 false
             }
         };
-        let can_clear_local = sentinel_written || session_sentinel_written || session_removed;
-        let archive_cleared = if can_clear_local {
-            match self.archive.clear() {
-                Ok(()) => true,
-                Err(error) => {
-                    log::warn!("could not clear the archive: {error}");
-                    false
-                }
+        if !sentinel_written && !session_sentinel_written && !session_removed {
+            self.pending_session_clear = true;
+            self.set_status(LinkStatus::Failed(
+                crate::i18n::gettext(
+                    self.locale,
+                    "Could not clear the previous account's archive. Try reconnecting to retry.",
+                )
+                .into_owned(),
+            ));
+            return;
+        }
+        let archive_cleared = match self.archive.clear() {
+            Ok(()) => true,
+            Err(error) => {
+                log::warn!("could not clear the archive: {error}");
+                false
             }
-        } else {
-            false
         };
         self.lid_to_pn.clear();
         self.contacts.clear();
@@ -6395,10 +6401,8 @@ impl Worker {
         self.pair_code = None;
         self.pairing_phone = None;
         self.set_syncing(false);
-        if can_clear_local {
-            let _ = std::fs::remove_dir_all(self.dirs.avatar_cache_dir());
-            let _ = std::fs::remove_dir_all(self.dirs.media_cache_dir());
-        }
+        let _ = std::fs::remove_dir_all(self.dirs.avatar_cache_dir());
+        let _ = std::fs::remove_dir_all(self.dirs.media_cache_dir());
         let session_marker_cleared = if session_removed && archive_cleared {
             if session_sentinel_written {
                 match self.clear_session_clear_pending() {
@@ -27771,6 +27775,106 @@ mod receipt_tests {
             worker.status
         );
         worker.stop_bot().await;
+    }
+
+    /// Even when creating the `session-clear-pending` marker fails, logout
+    /// still removes `session.db`, clears the archive, emits `LoggedOut`, and
+    /// restarts cleanly in the unlinked state.
+    #[tokio::test]
+    async fn on_logged_out_still_removes_session_when_marker_creation_fails() {
+        use whatsapp_rust::wacore::store::traits::DeviceStore as _;
+
+        let (mut worker, events, _commands, _wa) = worker();
+        let path = worker.dirs.session_db();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let store = device_store::open(worker.locale, &path).await.unwrap();
+        let mut device = store.load().await.unwrap().unwrap_or_default();
+        device.pn = Some("15550001111@s.whatsapp.net".parse().unwrap());
+        store.save(&device).await.unwrap();
+        drop(store);
+
+        let prior_chat = Chat::new("15550009999@s.whatsapp.net".into(), "Prior Account".into());
+        worker.archive.upsert_chat(&prior_chat).unwrap();
+
+        // Block marker creation by occupying the marker path with a directory.
+        std::fs::create_dir_all(worker.session_clear_sentinel()).unwrap();
+
+        worker.status = LinkStatus::Connected;
+        worker.on_logged_out().await;
+
+        let links: Vec<_> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Link(status) => Some(status),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            links
+                .iter()
+                .any(|status| matches!(status, LinkStatus::LoggedOut)),
+            "successful session deletion still reports LoggedOut: {links:?}"
+        );
+        assert!(
+            matches!(
+                worker.status,
+                LinkStatus::Unlinked {
+                    qr: None,
+                    pair_code: None,
+                    pairing_phone: None,
+                }
+            ),
+            "restarting after deleting session.db must stay unlinked, got {:?}",
+            worker.status
+        );
+        assert!(!worker.pending_session_clear);
+        assert!(worker.archive.chats().unwrap().is_empty());
+        worker.stop_bot().await;
+    }
+
+    /// When both marker creation and `session.db` deletion fail, logout must
+    /// not report `LoggedOut` or wipe the archive while the old session
+    /// survives unguarded; instead it surfaces `Failed` and keeps
+    /// `pending_session_clear` set for an in-process retry.
+    #[tokio::test]
+    async fn on_logged_out_does_not_emit_logged_out_when_marker_and_session_removal_both_fail() {
+        let (mut worker, events, _commands, _wa) = worker();
+        let prior_chat = Chat::new("15550009999@s.whatsapp.net".into(), "Prior Account".into());
+        worker.archive.upsert_chat(&prior_chat).unwrap();
+
+        // Block both marker creation and `std::fs::remove_file(session.db)`
+        // deterministically across platforms by placing directories at all paths.
+        std::fs::create_dir_all(worker.archive_clear_sentinel()).unwrap();
+        std::fs::create_dir_all(worker.session_clear_sentinel()).unwrap();
+        std::fs::create_dir_all(worker.dirs.session_db()).unwrap();
+
+        worker.status = LinkStatus::Connected;
+        worker.on_logged_out().await;
+
+        let links: Vec<_> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Link(status) => Some(status),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !links
+                .iter()
+                .any(|status| matches!(status, LinkStatus::LoggedOut)),
+            "must not emit LoggedOut when session remains unguarded: {links:?}"
+        );
+        assert!(
+            matches!(worker.status, LinkStatus::Failed(_)),
+            "must report Failed when both marker and session removal fail, got {:?}",
+            worker.status
+        );
+        assert!(worker.pending_session_clear);
+        assert_eq!(
+            worker.archive.chats().unwrap().len(),
+            1,
+            "archive must be preserved when old session remains unguarded"
+        );
     }
 
     #[test]
