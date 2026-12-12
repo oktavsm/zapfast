@@ -5,7 +5,7 @@
 //! thread, archive, and folders.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -64,6 +64,10 @@ pub struct Account {
     pub(crate) chat_export_allowed_sent: Option<bool>,
     pub(crate) attachment_drafts: HashMap<ChatId, AttachmentDraft>,
     pub(crate) draft_mentions: HashMap<ChatId, Vec<ComposerMention>>,
+    /// Optimistic local pending bubbles (`(local_id, text)`) inserted on send
+    /// so outgoing messages appear on the same frame before the worker replies.
+    pub(crate) pending_outgoing: HashMap<ChatId, VecDeque<(String, String)>>,
+    pub(crate) next_pending_outgoing: u64,
     pub search: String,
     pub search_selected: Option<ChatId>,
     pub search_hits: Vec<Message>,
@@ -419,6 +423,8 @@ impl Account {
             chat_export_sequence: 0,
             chat_export_allowed_sent: None,
             draft_mentions: HashMap::new(),
+            pending_outgoing: HashMap::new(),
+            next_pending_outgoing: 0,
             attachment_drafts: HashMap::new(),
             search: String::new(),
             search_selected: None,

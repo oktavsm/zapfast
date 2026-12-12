@@ -1423,6 +1423,7 @@ pub async fn run(
         account_session: 0,
         communities_refresh_generation: 0,
         recently_added_subgroups: HashMap::new(),
+        stored_drafts: None,
         early_acks: HashMap::new(),
         pin_generation: HashMap::new(),
         withheld_pages: Vec::new(),
@@ -2131,6 +2132,9 @@ struct Worker {
     /// Subgroups created or linked in this session that may lag behind
     /// WhatsApp's `get_subgroups` index during an immediate refresh.
     recently_added_subgroups: HashMap<(ChatId, ChatId), (crate::model::CommunitySubgroup, Instant)>,
+    /// Chats that currently have a persisted row in `drafts`, loaded lazily so
+    /// clearing an absent draft on send skips an unnecessary SQLite write.
+    stored_drafts: Option<HashSet<ChatId>>,
     /// Description notices must outlive metadata requested before they arrived.
     description_generation: HashMap<String, u64>,
     /// Superseded metadata operations cannot update the archive or retry queue.
@@ -6438,6 +6442,7 @@ impl Worker {
         self.lid_to_pn.clear();
         self.contacts.clear();
         self.recently_added_subgroups.clear();
+        self.stored_drafts = None;
         self.group_info_requested.clear();
         self.group_info_queue.clear();
         self.group_info_tries.clear();
@@ -7869,6 +7874,7 @@ impl Worker {
             return;
         }
         let chat = message.chat.clone();
+        let batched = self.open_batch();
         self.ensure_chat(&chat, if message.from_me { None } else { push_name });
         if let Some(push_name) = push_name
             && !message.from_me
@@ -7888,6 +7894,7 @@ impl Worker {
             keep_live_location_notice(&mut message.content, existing);
         }
         if let Err(error) = self.archive.insert_message(&message, raw.as_deref()) {
+            self.close_batch(batched);
             log::warn!("could not store a message: {error}");
             return;
         }
@@ -7954,6 +7961,7 @@ impl Worker {
             .ok()
             .flatten()
             .unwrap_or(message);
+        self.close_batch(batched);
         self.polish(&mut stored);
         // Every live incoming message reaches the interface, read or not, so
         // its sender's typing state ends; only an unread one outside the
@@ -9378,12 +9386,31 @@ impl Worker {
             }
             // Stores the open chat's unsent text, or clears it when empty.
             Command::SaveDraft { chat, text } => {
+                let known = self.stored_drafts.get_or_insert_with(|| {
+                    self.archive
+                        .drafts()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|(id, _)| id)
+                        .collect()
+                });
+                let empty = text.trim().is_empty();
+                if empty && !known.contains(&chat) {
+                    return;
+                }
                 let at = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|elapsed| elapsed.as_secs() as i64)
                     .unwrap_or_default();
-                if let Err(error) = self.archive.set_draft(&chat, &text, at) {
-                    eprintln!("draft not stored: {error}");
+                match self.archive.set_draft(&chat, &text, at) {
+                    Ok(()) => {
+                        if empty {
+                            known.remove(&chat);
+                        } else {
+                            known.insert(chat);
+                        }
+                    }
+                    Err(error) => eprintln!("draft not stored: {error}"),
                 }
             }
             Command::Composing { chat, composing } => {
@@ -24631,6 +24658,7 @@ mod receipt_tests {
             account_session: 0,
             communities_refresh_generation: 0,
             recently_added_subgroups: HashMap::new(),
+            stored_drafts: None,
             early_acks: HashMap::new(),
             pin_generation: HashMap::new(),
             withheld_pages: Vec::new(),

@@ -167,6 +167,8 @@ CREATE TRIGGER IF NOT EXISTS delete_motion_clips AFTER DELETE ON messages BEGIN
 END;
 CREATE INDEX IF NOT EXISTS messages_stickers ON messages (from_me, timestamp)
     WHERE json_extract(content, '$.kind') = 'sticker';
+CREATE INDEX IF NOT EXISTS messages_stickers_by_time ON messages (timestamp)
+    WHERE json_extract(content, '$.kind') = 'sticker';
 CREATE INDEX IF NOT EXISTS messages_calls ON messages (timestamp)
     WHERE json_extract(content, '$.kind') = 'call';
 CREATE TABLE IF NOT EXISTS contacts (

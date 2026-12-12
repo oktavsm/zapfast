@@ -3039,6 +3039,7 @@ impl App {
         self.leave_chat(id);
         self.chats.retain(|chat| chat.id != id);
         self.conversations.remove(id);
+        self.pending_outgoing.remove(id);
         // The recorded places belong to the account on screen, and chat ids
         // repeat across accounts.
         if !self.events_hidden {
@@ -5157,7 +5158,34 @@ impl App {
                 {
                     self.backend.send(Command::LoadCallLog);
                 }
+                let mut replaced_pending = Vec::new();
+                if !older && let Some(queue) = self.pending_outgoing.get_mut(&chat) {
+                    for incoming in &messages {
+                        if incoming.from_me && incoming.status == crate::model::Delivery::Pending {
+                            let incoming_text = match &incoming.content {
+                                Content::Text { text, .. } => Some(text.as_str()),
+                                _ => None,
+                            };
+                            let matched = incoming_text
+                                .and_then(|body| queue.iter().position(|(_, text)| text == body))
+                                .or_else(|| (!queue.is_empty()).then_some(0));
+                            if let Some(index) = matched
+                                && let Some((local_id, _)) = queue.remove(index)
+                            {
+                                replaced_pending.push(local_id);
+                            }
+                        }
+                    }
+                    if queue.is_empty() {
+                        self.pending_outgoing.remove(&chat);
+                    }
+                }
                 let conversation = self.conversations.entry(chat.clone()).or_default();
+                if !replaced_pending.is_empty() {
+                    conversation
+                        .messages
+                        .retain(|row| !replaced_pending.contains(&row.id));
+                }
                 let was_empty = conversation.messages.is_empty();
                 let messages_empty = messages.is_empty();
                 if older && !messages.is_empty() {
@@ -6399,6 +6427,7 @@ impl App {
                 self.notifications.clear_account(&account);
                 self.chats.clear();
                 self.conversations.clear();
+                self.pending_outgoing.clear();
                 self.contacts.clear();
                 self.avatars.clear();
                 self.starred.clear();
@@ -7064,7 +7093,29 @@ impl App {
             }
         }
         match unsent {
-            Unsent::Text(text) => self.restore_text(&chat, text),
+            Unsent::Text(text) => {
+                let removed_id = if let Some(queue) = self.pending_outgoing.get_mut(&chat) {
+                    let matched = queue
+                        .iter()
+                        .position(|(_, pending)| pending == &text)
+                        .or_else(|| (!queue.is_empty()).then_some(0));
+                    let removed = matched
+                        .and_then(|index| queue.remove(index))
+                        .map(|(local_id, _)| local_id);
+                    if queue.is_empty() {
+                        self.pending_outgoing.remove(&chat);
+                    }
+                    removed
+                } else {
+                    None
+                };
+                if let Some(local_id) = removed_id
+                    && let Some(conversation) = self.conversations.get_mut(&chat)
+                {
+                    conversation.messages.retain(|row| row.id != local_id);
+                }
+                self.restore_text(&chat, text);
+            }
             // The dialog takes the spot back while its chat is on screen and
             // nothing has opened since. Otherwise the coordinates go to that
             // chat's composer or draft as text, like a refused message, so a
@@ -8062,6 +8113,61 @@ impl App {
         }
         // The text is on its way, so there is nothing left to restore.
         self.store_draft(&chat, "");
+        if self.is_connected() {
+            let quoted = quoting.as_ref().and_then(|target| {
+                self.reply_preview(target, &chat)
+                    .map(|row| crate::model::Quoted {
+                        id: row.id.clone(),
+                        chat: target.chat.clone(),
+                        sender: row.sender.clone(),
+                        sender_name: row.sender_name.clone(),
+                        summary: row.content.summary(),
+                        labelled: Some(row.content.labelled()),
+                        mentions: row.mentions.clone(),
+                    })
+            });
+            let mut optimistic_mentions = mention_refs(&mentions);
+            if mention_everyone {
+                crate::mentions::push_everyone(&mut optimistic_mentions);
+            }
+            let content = match &preview {
+                Some(preview) => Content::Text {
+                    text: text.clone(),
+                    preview: Some(preview.preview.clone()),
+                },
+                None => Content::text(text.clone()),
+            };
+            self.next_pending_outgoing = self.next_pending_outgoing.wrapping_add(1);
+            let local_id = format!("zapfast-local-pending-{}", self.next_pending_outgoing);
+            let placeholder = Message {
+                id: local_id.clone(),
+                chat: chat.clone(),
+                sender: self.me.clone().unwrap_or_default(),
+                sender_name: None,
+                from_me: true,
+                timestamp: crate::util::now(),
+                content,
+                status: crate::model::Delivery::Pending,
+                delivered_at: None,
+                read_at: None,
+                quoted,
+                reactions: Vec::new(),
+                history_order: None,
+                edited: false,
+                mentions: optimistic_mentions,
+                forwarded: false,
+                thumbnail: preview.as_ref().and_then(|p| p.thumbnail.clone()),
+            };
+            self.conversations
+                .entry(chat.clone())
+                .or_default()
+                .messages
+                .push(placeholder);
+            self.pending_outgoing
+                .entry(chat.clone())
+                .or_default()
+                .push_back((local_id, text.clone()));
+        }
         self.backend.send(Command::SendText {
             chat,
             text,
@@ -12224,6 +12330,10 @@ impl App {
         match result {
             Ok(created) => {
                 self.new_group = None;
+                self.conversations
+                    .entry(created.chat.clone())
+                    .or_default()
+                    .phone_exhausted = true;
                 if !live {
                     return;
                 }

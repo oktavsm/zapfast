@@ -185,6 +185,7 @@ fn member_picker(app: &mut App, ui: &mut egui::Ui, members: &[String], adding: b
         // Adding offers only people outside the group.
         contacts.retain(|contact| draft.offers(&contact.id));
     }
+    contacts.sort_by_key(|contact| !members.contains(&contact.id));
     let max_height = (height - (ui.cursor().top() - top)).clamp(ROW_HEIGHT, 420.0);
     egui::ScrollArea::vertical()
         .id_salt("new-group-contacts")
