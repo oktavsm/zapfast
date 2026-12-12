@@ -1357,6 +1357,7 @@ pub async fn run(
                 .set_meta(star_recovery::STARS_RECOVERED, "complete")
                 .is_ok());
     let pending_archive_clear = dirs.state.join("archive-clear-pending").exists();
+    let pending_session_clear = dirs.state.join("session-clear-pending").exists();
     let (
         privacy_confirmed,
         privacy_snapshot,
@@ -1419,7 +1420,7 @@ pub async fn run(
         lid_to_pn: HashMap::new(),
         contacts: HashMap::new(),
         status: LinkStatus::Starting,
-        pending_session_clear: false,
+        pending_session_clear,
         pairing_phone: None,
         pair_code: None,
         qr: None,
@@ -4501,6 +4502,29 @@ impl Worker {
         Ok(())
     }
 
+    fn session_clear_sentinel(&self) -> PathBuf {
+        self.dirs.state.join("session-clear-pending")
+    }
+
+    fn mark_session_clear_pending(&mut self) -> io::Result<()> {
+        self.pending_session_clear = true;
+        let sentinel = self.session_clear_sentinel();
+        if let Some(parent) = sentinel.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(sentinel, b"1")
+    }
+
+    fn clear_session_clear_pending(&mut self) -> io::Result<()> {
+        match std::fs::remove_file(self.session_clear_sentinel()) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        self.pending_session_clear = false;
+        Ok(())
+    }
+
     async fn start_bot(&mut self) {
         if self.pending_archive_clear {
             if self.batch_depth > 0 {
@@ -4519,7 +4543,17 @@ impl Worker {
                         ));
                         return;
                     }
-                    self.pending_session_clear = false;
+                    if let Err(error) = self.clear_session_clear_pending() {
+                        log::warn!("could not clear session cleanup marker: {error}");
+                        self.set_status(LinkStatus::Failed(
+                            crate::i18n::gettext(
+                                self.locale,
+                                "Could not clear the previous session: {error}",
+                            )
+                            .replace("{error}", &error.to_string()),
+                        ));
+                        return;
+                    }
                     let _ = std::fs::remove_dir_all(self.dirs.avatar_cache_dir());
                     let _ = std::fs::remove_dir_all(self.dirs.media_cache_dir());
                     if let Err(error) = self.clear_archive_clear_pending() {
@@ -4546,9 +4580,21 @@ impl Worker {
             }
         }
         let path = self.dirs.session_db();
-        if self.pending_session_clear {
+        if self.pending_session_clear || self.session_clear_sentinel().exists() {
             match remove_session_files(&path).await {
-                Ok(()) => self.pending_session_clear = false,
+                Ok(()) => {
+                    if let Err(error) = self.clear_session_clear_pending() {
+                        log::warn!("could not clear session cleanup marker: {error}");
+                        self.set_status(LinkStatus::Failed(
+                            crate::i18n::gettext(
+                                self.locale,
+                                "Could not clear the previous session: {error}",
+                            )
+                            .replace("{error}", &error.to_string()),
+                        ));
+                        return;
+                    }
+                }
                 Err(error) => {
                     log::warn!("could not remove departed session files: {error}");
                     self.set_status(LinkStatus::Failed(
@@ -6266,6 +6312,13 @@ impl Worker {
                 false
             }
         };
+        let session_sentinel_written = match self.mark_session_clear_pending() {
+            Ok(()) => true,
+            Err(error) => {
+                log::warn!("could not persist session cleanup marker: {error}");
+                false
+            }
+        };
         let archive_cleared = if sentinel_written {
             match self.archive.clear() {
                 Ok(()) => true,
@@ -6320,12 +6373,15 @@ impl Worker {
         self.pair_code = None;
         self.pairing_phone = None;
         self.set_syncing(false);
-        let session_removed = if sentinel_written {
+        let session_removed = if sentinel_written && session_sentinel_written {
             match remove_session_files(&self.dirs.session_db()).await {
-                Ok(()) => {
-                    self.pending_session_clear = false;
-                    true
-                }
+                Ok(()) => match self.clear_session_clear_pending() {
+                    Ok(()) => true,
+                    Err(error) => {
+                        log::warn!("could not clear session cleanup marker: {error}");
+                        false
+                    }
+                },
                 Err(error) => {
                     log::warn!("could not remove departed session files: {error}");
                     self.pending_session_clear = true;
@@ -27597,6 +27653,10 @@ mod receipt_tests {
             "logout restart must end in Unlinked, got {:?}",
             worker.status
         );
+        assert!(
+            !worker.session_clear_sentinel().exists(),
+            "clean logout removes the session-clear marker"
+        );
         worker.stop_bot().await;
     }
 
@@ -27633,8 +27693,9 @@ mod receipt_tests {
         assert_eq!(tries, 3);
     }
 
-    /// When a previous logout could not delete `session.db`, retrying
-    /// `start_bot` removes the stale session first instead of reopening it.
+    /// When a previous logout could not delete `session.db` and the app later
+    /// restarts, the persisted cleanup marker tells `start_bot` to remove the
+    /// stale session before opening the device store, then clear the marker.
     #[tokio::test]
     async fn pending_session_clear_removes_stale_session_before_starting_bot() {
         use whatsapp_rust::wacore::store::traits::DeviceStore as _;
@@ -27648,9 +27709,18 @@ mod receipt_tests {
         store.save(&device).await.unwrap();
         drop(store);
 
-        worker.pending_session_clear = true;
+        // Simulate a fresh worker after restart: only the on-disk marker exists.
+        let sentinel = worker.session_clear_sentinel();
+        std::fs::write(&sentinel, b"1").unwrap();
+        assert!(!worker.pending_session_clear);
+        assert!(sentinel.exists());
+
         worker.start_bot().await;
         assert!(!worker.pending_session_clear);
+        assert!(
+            !sentinel.exists(),
+            "cleanup marker clears once session is removed"
+        );
         assert!(
             matches!(
                 worker.status,
