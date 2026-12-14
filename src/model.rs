@@ -2722,7 +2722,7 @@ pub enum InfoView {
     Media(MediaTab),
     /// A group's permissions, for its admins.
     Permissions,
-    /// Full searchable member list for a group.
+    /// Every member of a group, with a search over them.
     Members,
 }
 

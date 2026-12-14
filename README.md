@@ -1,6 +1,6 @@
 ## Custom Build (`feat/custom-builds`): Changelog & Downloads
 
-> Rolling custom build maintained on [`oktavsm/zapfast`](https://github.com/oktavsm/zapfast/tree/feat/custom-builds) on top of upstream [`crmne/zapfast`](https://github.com/crmne/zapfast) (`v0.22.0` + `2f1f6d3`, including `whatsapp-rust` `8d17998`, `serde_json 1.0.157`, Updates/Status `#1332`, Communities `#1196`, All-account Unread `#1316`, and Camera `#1183`).
+> Rolling custom build maintained on [`oktavsm/zapfast`](https://github.com/oktavsm/zapfast/tree/feat/custom-builds) on top of upstream [`crmne/zapfast`](https://github.com/crmne/zapfast) (`v0.22.1` + `88786e7`, including `whatsapp-rust` `8d17998`, `serde_json 1.0.157`, Updates/Status `#1332`, Communities `#1196`, All-account Unread `#1316`, Camera `#1183`, Audio Stickers `#1168`, and inline/searchable Info Panel Members `93c270d`).
 
 ### Downloads (`custom-latest`)
 
@@ -19,20 +19,21 @@
 | --- | --- | --- |
 | [`crmne/zapfast#1196`](https://github.com/crmne/zapfast/pull/1196) | Dedicated **Communities** tab (`Ctrl+Shift+4`), Announcements & subgroup browsing, header switcher, and name-line community badges | **Landed on upstream `main`** (`07f18d1`) |
 | [`crmne/zapfast#1195`](https://github.com/crmne/zapfast/pull/1195) | Toggleable chat-card label mini-pills, `+N` overflow badge, configurable max pills (`Auto / 1 / 2 / 3`), and zero-clone single-pass pill rendering | Open · Approved · Mergeable (ready to merge) |
-| [`crmne/zapfast#1252`](https://github.com/crmne/zapfast/pull/1252) | Expandable searchable group members view (`View all`, accent-insensitive & phone search, full keyboard navigation) | Open · Approved · Mergeable (ready to merge) |
-| [`crmne/zapfast#1253`](https://github.com/crmne/zapfast/pull/1253) | Full Community management on top of `07f18d1` (create/edit/deactivate communities with patch-only saves, link/create/unlink subgroups, pin/reorder/collapse rows, member & admin actions, `Ctrl+F` Communities search focus) | Open · Approved · Mergeable (ready to merge) |
-| [`crmne/zapfast#1343`](https://github.com/crmne/zapfast/pull/1343) | Bidirectional WhatsApp Custom Lists & Business labels sync (`label_edit`, `label_jid`, `label_reordering`), global ON/OFF toggle, source badges, promote/reorder, and zero idle SQLite polling | Open · Approved · Mergeable (ready to merge) |
+| [`crmne/zapfast#1252`](https://github.com/crmne/zapfast/pull/1252) | Expandable searchable group members view (`View all`, searchable Members page, keyboard navigation) | **Closed (superseded by `93c270d` in `v0.22.1`)** |
+| [`crmne/zapfast#1253`](https://github.com/crmne/zapfast/pull/1253) | Full Community management on top of `07f18d1` (create/edit/deactivate communities, link/create/unlink subgroups with instant cache sync, Announcements-routed add members, live rename sync, pin/reorder/collapse chevron, selected-first pickers, `Ctrl+F` Communities search focus) | Open · Approved · Mergeable (ready to merge) |
+| [`crmne/zapfast#1343`](https://github.com/crmne/zapfast/pull/1343) | Bidirectional WhatsApp Custom Lists & Business labels sync (`label_edit`, `label_jid`, `label_reordering`), global ON/OFF toggle, source badges, promote/reorder, fatal MAC-mismatch backoff, and zero idle SQLite polling | Open · Approved · Mergeable (ready to merge) |
 | [`crmne/zapfast#1346`](https://github.com/crmne/zapfast/pull/1346) | Clickable & keyboard-accessible `<` and `>` horizontal scroll buttons on overflowing filter and label chip bars | Open · Approved · Mergeable (ready to merge) |
-| [`crmne/zapfast#1426`](https://github.com/crmne/zapfast/pull/1426) | Keep unlinked / newly added accounts on the QR login screen, add 15s `Command::Unlink` timeout fallback, and retry `session.db` cleanup on Windows file locks | Open · Mergeable |
-| [`crmne/zapfast#1168`](https://github.com/crmne/zapfast/pull/1168) + custom enhancements | Audio stickers: playback at 1x speed, auto-stop on scroll/chat switch, forwarding & replies, synced `.ogg` favorite sidecars, picker badge, and sending | Open upstream base (`#1168`) + custom build extensions |
+| [`crmne/zapfast#1426`](https://github.com/crmne/zapfast/pull/1426) | Keep unlinked / newly added accounts on the QR login screen, 15s `Command::Unlink` timeout fallback, atomic `Archive::clear()`, durable session-clear sentinel, and Windows file-lock retry | Open · Mergeable (awaiting final CodeRabbit re-check) |
+| [`crmne/zapfast#1168`](https://github.com/crmne/zapfast/pull/1168) + custom enhancements | Audio stickers: playback at 1x speed, auto-stop on scroll/chat switch, forwarding & replies, synced `.ogg` favorite sidecars, picker badge, and sending | **Landed on upstream `main`** (`f877068`) + custom build extensions |
+| Custom build optimizations | Optimistic instant pending bubble on send, batched `archive_message` SQLite writes, `messages_stickers_by_time` partial index, selected-first group member pickers, and no older-history sync on newly created groups | Custom build only |
 | [`oxidezap/whatsapp-rust#2234`](https://github.com/oxidezap/whatsapp-rust/pull/2234) (for [`crmne/zapfast#1347`](https://github.com/crmne/zapfast/issues/1347)) | Fixes group sends failing with `code=400, text=bad-request` by switching cold identity bootstrap to WhatsApp Web's `<identity>` IQ and skipping refused members | **Landed on upstream `main`** (`824b12c` / `whatsapp-rust@8d17998`) |
 
 #### Detailed Changelog
 
-- **Upstream `main` sync (`2f1f6d3`)**
-  - Includes upstream's `whatsapp-rust` `8d17998` (`824b12c`, with official `#2234` `<identity>` IQ fix for `400 bad-request` group sends, MLow low-rate call audio, video rotation/depacketizer fixes, Bot placeholders), `serde_json 1.0.157` (`1f1a0e5`), WhatsApp Status **Updates** page (`#1332`), **Communities** layout polish (`07f18d1`, `Ctrl+Shift+4`), **All-account Unread** (`#1316`), and **Camera photo** capture from the composer (`#1183`).
+- **Upstream `main` sync (`v0.22.1` / `88786e7`)**
+  - Includes upstream `v0.22.1` with inline/searchable group info **Members** (`93c270d`, superseding `#1252`), snug sticker replies (`#1305`), rail unread-count bounds (`#1414`), macOS title bar (`#1415`), `whatsapp-rust` `8d17998`, **Audio stickers** (`#1168`), **Updates** (`#1332`), **Communities** (`#1196`), **All-account Unread** (`#1316`), and **Camera** (`#1183`).
 - **UI & worker performance optimizations**
-  - Eliminates per-frame `HashSet` allocations in `communities_unread()`, uses lazy-uniform allocation + binary-search viewport lookup for mixed-height chat rows, removes per-frame `Label` cloning and duplicate text shaping in chat-card label pills, and skips periodic 5-second SQLite polling when WhatsApp Lists sync is idle.
+  - Renders an optimistic `Delivery::Pending` bubble on `App::send_text` immediately before worker roundtrip, batches `archive_message` SQLite writes, skips unnecessary empty draft deletes, adds `messages_stickers_by_time` partial index, pins selected contacts to top in member pickers, skips older-history fetches on newly created groups, eliminates per-frame `HashSet` allocations in `communities_unread()`, and skips idle label polling.
 - **WhatsApp Communities management** ([`crmne/zapfast#1253`](https://github.com/crmne/zapfast/pull/1253))
   - Create new communities (with optional description and General group), edit community name & description (with partial-update refresh & error reporting), link existing standalone groups you administer, and create or remove/unlink subgroups directly.
   - Integrated into upstream's flat row layout with pin/unpin, manual pin reordering, collapse/expand, single-row overview toolbar + overflow menu, and searchable community members modal (`Owner` / `Admin` badges, add/promote/demote/remove).
@@ -112,13 +113,19 @@ https://github.com/user-attachments/assets/2bf86b54-45fc-4add-8de7-c426c3cdad9b
 
 ## Install
 
-| Platform | Installation |
-|---|---|
-| **macOS** | `brew install --cask crmne/tap/zapfast`, or [download the Mac app](https://zapfast.rocks/download/#macos). |
-| **Arch Linux** | `yay -S zapfast-bin` |
-| **Windows** | Choose your build on the [Download page](https://zapfast.rocks/download/#windows). |
-| **Other Linux** | Find Nix, AppImage, and other options on the [Download page](https://zapfast.rocks/download/#linux). |
-| **From source** | Follow [Getting started](https://zapfast.rocks/getting-started/) for dependencies and commands. |
+On Linux and macOS, run:
+
+```sh
+curl -fsSL https://zapfast.rocks/install | sh
+```
+
+On Linux it adds Plenty's signed package repository and installs ZapFast,
+so it updates with your system; on a Mac it uses Homebrew. On Windows, run
+the installer from the [Download page](https://zapfast.rocks/download/#windows).
+If none of that fits, the Download page has
+[every other way to install](https://zapfast.rocks/download/#if-the-installer-doesnt-work),
+and [Getting started](https://zapfast.rocks/getting-started/) shows how to
+build from source.
 
 ## Link your phone
 
