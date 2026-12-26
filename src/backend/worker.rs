@@ -53,6 +53,7 @@ mod disappearing;
 mod download_folders;
 mod early_events;
 use early_events::WaitingReaction;
+mod events;
 mod favorite_chats;
 mod group_admin;
 mod group_invites;
@@ -62,10 +63,12 @@ mod link_preview_setting;
 mod link_watch;
 mod message_secrets;
 mod mp4_index;
+mod native;
 mod new_group;
 mod poll_history;
 mod polls;
 mod prefetch;
+mod scheduled;
 mod star_recovery;
 mod statuses;
 mod sticker_pace;
@@ -1991,6 +1994,7 @@ struct EditGenerations {
 struct FileSendOptions {
     documents: bool,
     view_once: bool,
+    hd: bool,
 }
 
 /// What a server ack settles.
@@ -5721,6 +5725,8 @@ impl Worker {
                 self.push_name_synced();
             }
             E::OfflineSyncCompleted(_) => self.emit_chats(),
+            E::ScheduledMessageRevealed(revealed) => self.on_scheduled_revealed(revealed),
+            E::ScheduledMessagePosted(posted) => self.on_scheduled_posted(posted),
             E::ServerAck(ack) => self.server_ack(ack),
             _ => {}
         }
@@ -6009,6 +6015,19 @@ impl Worker {
             ReceiptType::Delivered => Delivery::Delivered,
             // An inactive-device receipt still means delivered.
             ReceiptType::Inactive => Delivery::Delivered,
+            ReceiptType::Read | ReceiptType::Played
+                if receipt.source.chat.is_status_broadcast() =>
+            {
+                let viewer = self.canonical(&receipt.source.sender);
+                if !self.is_me(&viewer) {
+                    let at = receipt.timestamp.as_secs();
+                    for id in &receipt.message_ids {
+                        let _ = self.archive.record_status_view(id, &viewer, at);
+                    }
+                    self.emit_status_viewer_counts();
+                }
+                return;
+            }
             ReceiptType::Read => Delivery::Read,
             ReceiptType::Played => Delivery::Played,
             // A status watched on another of our devices: statuses are filed
@@ -6488,6 +6507,9 @@ impl Worker {
                         self.media_changed(&chat, old.as_ref().map(|old| &old.content), None);
                     }
                 }
+                Some(Type::MESSAGE_UNSCHEDULE) => {
+                    self.on_message_unscheduled(&chat, &target);
+                }
                 Some(Type::MESSAGE_EDIT) => {
                     if from_me {
                         self.record_edit_id(&chat, &info.id, &target);
@@ -6544,6 +6566,15 @@ impl Worker {
             self.store_enc_reaction(&chat, &sender, from_me, base, info.timestamp.as_millis());
             return;
         }
+        if base.enc_event_response_message.is_set() {
+            self.ingest_event_response(&chat, &sender, from_me, base, info.timestamp.as_millis());
+            return;
+        }
+        if base.conditional_reveal_message.is_set()
+            && self.ingest_scheduled_envelope(&chat, info, &sender, from_me, message)
+        {
+            return;
+        }
         if let Some(update) = base.poll_update_message.as_option() {
             self.ingest_poll_vote(
                 &chat,
@@ -6564,6 +6595,16 @@ impl Worker {
         }
         if let Some((parent, clip)) = motion_clip(base) {
             self.file_motion_clip(&chat, &parent, &sender, &clip);
+            return;
+        }
+        if let Some((parent, raw)) = hd_copy_child(base) {
+            if self
+                .archive
+                .put_hd_media(&chat, &parent, &sender, &raw)
+                .is_ok()
+            {
+                self.emit_hd_media_ids(&chat);
+            }
             return;
         }
         let Some(mut content) = classify(message) else {
@@ -6608,6 +6649,14 @@ impl Worker {
         };
         let is_poll = matches!(row.content, Content::Poll { .. });
         self.remember_poll(&row, message, &info.source.sender.to_non_ad_string(), None);
+        if matches!(row.content, Content::Event { .. }) {
+            self.remember_event(
+                &chat,
+                &row.id,
+                &info.source.sender.to_non_ad_string(),
+                message,
+            );
+        }
         // A new, normally delivered creation has no earlier votes to recover.
         // Offline delivery, PDO recovery and replay of an archived poll do not
         // establish that baseline: they may already have votes on the phone.
@@ -8643,6 +8692,8 @@ impl Worker {
     async fn handle_command(&mut self, command: Command) {
         let destination = match &command {
             Command::SendText { chat, .. }
+            | Command::SendViewOnceText { chat, .. }
+            | Command::SendViewOnceVoice { chat, .. }
             | Command::ReplyInteractive { chat, .. }
             | Command::SendVoice { chat, .. }
             | Command::SendFiles { chat, .. }
@@ -8812,6 +8863,112 @@ impl Worker {
                 self.pump_poll_history();
             }
             Command::CreatePoll { chat, draft } => self.create_poll(chat, draft),
+            Command::DownloadHdMedia { chat, message } => self.download_hd_media(chat, message),
+            Command::HdMediaDownloaded {
+                session,
+                chat,
+                message,
+                outcome,
+            } => {
+                if session == self.account_session {
+                    self.hd_media_downloaded(chat, message, outcome);
+                }
+            }
+            Command::RefreshScheduled { chat } => {
+                self.check_scheduled_support();
+                self.emit_scheduled(&chat);
+            }
+            Command::ScheduleText {
+                chat,
+                text,
+                send_at,
+            } => self.schedule_text(chat, text, send_at),
+            Command::ScheduledPrepared {
+                session,
+                chat,
+                id,
+                reveal_key_id,
+                reveal_key,
+                scheduled_at,
+                sender,
+                raw,
+                body_preview,
+                saved,
+            } => {
+                let res = if session == self.account_session {
+                    self.archive
+                        .put_scheduled(
+                            &chat,
+                            &id,
+                            &reveal_key_id,
+                            Some(&reveal_key),
+                            scheduled_at,
+                            true,
+                            &sender,
+                            Some(&raw),
+                            Some(&body_preview),
+                            "pending",
+                        )
+                        .map_err(|error| error.to_string())
+                } else {
+                    Err("Account changed".to_owned())
+                };
+                let _ = saved.send(res);
+            }
+            Command::ScheduledPublished {
+                session,
+                chat,
+                id,
+                error,
+            } => {
+                if session == self.account_session {
+                    self.scheduled_published(chat, id, error);
+                }
+            }
+            Command::UnscheduleMessage {
+                chat,
+                id,
+                reveal_key_id,
+            } => self.unschedule_message(chat, id, reveal_key_id),
+            Command::Unscheduled {
+                session,
+                chat,
+                id,
+                error,
+            } => {
+                if session == self.account_session {
+                    self.finish_unschedule(chat, id, error);
+                }
+            }
+            Command::CreateEvent { chat, draft } => self.create_event(chat, draft),
+            Command::EventCreated {
+                session,
+                chat,
+                draft,
+                outcome,
+            } => {
+                if session == self.account_session {
+                    self.event_created(chat, draft, outcome);
+                }
+            }
+            Command::RespondEvent {
+                chat,
+                event_id,
+                response,
+            } => self.respond_event(chat, event_id, response),
+            Command::EventResponded {
+                session,
+                chat,
+                event_id,
+                sender,
+                response,
+                error,
+            } => {
+                if session == self.account_session {
+                    self.event_responded(chat, event_id, sender, response, error);
+                }
+            }
+            Command::LoadStatusViewers { status_id } => self.load_status_viewers(status_id),
             Command::PollCreated {
                 chat,
                 draft,
@@ -8837,6 +8994,17 @@ impl Worker {
                 mentions,
                 preview,
             } => self.send_text(chat, text, quoting, mentions, preview),
+            Command::SendViewOnceText {
+                chat,
+                text,
+                quoting,
+                mentions,
+            } => self.send_view_once_text(chat, text, quoting, mentions),
+            Command::SendViewOnceVoice {
+                chat,
+                samples,
+                quoting,
+            } => self.send_view_once_voice(chat, samples, quoting),
             Command::FetchLinkPreview { url } => self.fetch_link_preview(url),
             Command::SendContact {
                 chat,
@@ -8944,7 +9112,13 @@ impl Worker {
                     self.pump_read_sync();
                 }
             }
-            Command::LoadChat { chat, before } => self.load_chat(chat, before),
+            Command::LoadChat { chat, before } => {
+                if before.is_none() {
+                    self.emit_hd_media_ids(&chat);
+                    self.emit_scheduled(&chat);
+                }
+                self.load_chat(chat, before);
+            }
             Command::SetChatExportAllowed(allowed) => {
                 self.chat_export.allowed = allowed;
                 if !allowed {
@@ -9171,6 +9345,7 @@ impl Worker {
                 paths,
                 documents,
                 view_once,
+                hd,
                 caption,
                 mentions,
                 quoting,
@@ -9181,6 +9356,7 @@ impl Worker {
                     FileSendOptions {
                         documents,
                         view_once,
+                        hd,
                     },
                     caption,
                     mentions,
@@ -9193,11 +9369,12 @@ impl Worker {
                 height,
                 rgba,
                 view_once,
+                hd,
                 caption,
                 mentions,
                 quoting,
             } => self.send_pasted_image(
-                chat, width, height, rgba, view_once, caption, mentions, quoting,
+                chat, width, height, rgba, view_once, hd, caption, mentions, quoting,
             ),
             Command::Outbound {
                 chat,
@@ -14160,6 +14337,7 @@ impl Worker {
         let FileSendOptions {
             documents,
             view_once,
+            hd,
         } = options;
         let unsent = |paths, caption| Unsent::Files {
             paths,
@@ -14172,7 +14350,7 @@ impl Worker {
                 || paths.len() != 1
                 || !paths
                     .first()
-                    .is_some_and(|path| crate::app::Pending::is_view_once_photo_file(path)))
+                    .is_some_and(|path| crate::app::Pending::is_view_once_media_file(path)))
         {
             self.refuse(
                 chat,
@@ -14256,12 +14434,13 @@ impl Worker {
                             &mime,
                             file_name.as_deref(),
                             false,
+                            hd,
                             Some(&uploading),
                         )
                         .await?
                     };
                     if view_once {
-                        mark_view_once_photo(&mut prepared)?;
+                        mark_view_once_media(&mut prepared)?;
                     }
                     if uploading.cancelled() {
                         return Err(UPLOAD_CANCELLED.to_owned());
@@ -14314,6 +14493,7 @@ impl Worker {
         height: u32,
         rgba: Vec<u8>,
         view_once: bool,
+        hd: bool,
         caption: Option<String>,
         mentions: Vec<String>,
         quoting: Option<crate::model::ReplyTarget>,
@@ -14362,13 +14542,21 @@ impl Worker {
                 let photo = tokio::task::spawn_blocking(move || {
                     let image = image::RgbaImage::from_raw(width, height, rgba)
                         .ok_or_else(|| "Clipboard image data is invalid".to_owned())?;
-                    InlinePhoto::from_pixels(&image::DynamicImage::ImageRgba8(image))
+                    let mut picture = image::DynamicImage::ImageRgba8(image);
+                    if !hd && picture.width().max(picture.height()) > STANDARD_PHOTO_MAX_SIDE {
+                        picture = picture.resize(
+                            STANDARD_PHOTO_MAX_SIDE,
+                            STANDARD_PHOTO_MAX_SIDE,
+                            image::imageops::FilterType::Lanczos3,
+                        );
+                    }
+                    InlinePhoto::from_pixels_with_quality(&picture, hd)
                 })
                 .await
                 .map_err(|error| error.to_string())??;
                 let mut prepared = prepare_photo(&client, photo, Some(&uploading)).await?;
                 if view_once {
-                    mark_view_once_photo(&mut prepared)?;
+                    mark_view_once_media(&mut prepared)?;
                 }
                 if uploading.cancelled() {
                     return Err(UPLOAD_CANCELLED.to_owned());
@@ -14541,7 +14729,7 @@ impl Worker {
                 .await
                 .map_err(|error| error.to_string())??;
                 let mut prepared =
-                    prepare_media(&client, bytes, "video/mp4", None, true, None).await?;
+                    prepare_media(&client, bytes, "video/mp4", None, true, true, None).await?;
                 if let Content::Video { media, .. } = &mut prepared.content {
                     media.width = Some(gif.width);
                     media.height = Some(gif.height);
@@ -16304,8 +16492,8 @@ fn classify_base(base: &wa::Message) -> Option<Content> {
     if let Some(invite) = base.group_invite_message.as_option() {
         return Some(group_invites::content(invite));
     }
-    if base.event_message.is_set() {
-        return unsupported("event");
+    if let Some(event) = base.event_message.as_option() {
+        return Some(events::classify(event));
     }
     if let Some(pack) = base.sticker_pack_message.as_option() {
         return Some(stickers::sticker_pack_content(pack));
@@ -16485,6 +16673,42 @@ fn motion_clip(base: &wa::Message) -> Option<(String, Vec<u8>)> {
     };
     Some((parent, clip.encode_to_vec()))
 }
+
+/// Extracts `(parent_message_id, child_message_raw)` for an HD dual-upload
+/// image or video child message so ZapFast can keep and download the HD copy.
+fn hd_copy_child(base: &wa::Message) -> Option<(String, Vec<u8>)> {
+    if !hd_copy(base) {
+        return None;
+    }
+    let child = base
+        .associated_child_message
+        .as_option()?
+        .message
+        .as_option()?;
+    let parent = [base, child].into_iter().find_map(|message| {
+        message
+            .message_context_info
+            .as_option()?
+            .message_association
+            .as_option()?
+            .parent_message_key
+            .as_option()?
+            .id
+            .clone()
+            .filter(|id| !id.is_empty())
+    })?;
+    let mut stored = wa::Message::default();
+    if let Some(image) = child.image_message.as_option() {
+        stored.image_message = MessageField::some(image.clone());
+    } else {
+        let video = child.video_message.as_option()?;
+        stored.video_message = MessageField::some(video.clone());
+    }
+    Some((parent, stored.encode_to_vec()))
+}
+
+/// Maximum longest side for photos sent in standard (non-HD) mode.
+const STANDARD_PHOTO_MAX_SIDE: u32 = 1600;
 
 /// Builds synthetic album attachments with explicit protocol parent ids.
 fn album_media(base: &wa::Message, mut media: Media) -> Media {
@@ -16871,30 +17095,52 @@ struct InlinePhoto {
 }
 
 impl InlinePhoto {
-    /// A JPEG goes as it is. Anything else is encoded afresh from its pixels,
-    /// so nothing else its file holds is sent, whatever its name says it is.
+    /// A JPEG goes as it is in HD mode. In standard mode, photos larger than
+    /// `STANDARD_PHOTO_MAX_SIDE` are downscaled and re-encoded as JPEG q=82.
+    #[cfg(test)]
     fn from_file(bytes: Vec<u8>) -> Result<Self, String> {
+        Self::from_file_with_quality(bytes, true)
+    }
+
+    fn from_file_with_quality(bytes: Vec<u8>, hd: bool) -> Result<Self, String> {
         let format = image::guess_format(&bytes).map_err(|error| error.to_string())?;
         let picture = image::load_from_memory_with_format(&bytes, format)
             .map_err(|error| error.to_string())?;
-        if format == image::ImageFormat::Jpeg {
+        let needs_downscale =
+            !hd && picture.width().max(picture.height()) > STANDARD_PHOTO_MAX_SIDE;
+        if format == image::ImageFormat::Jpeg && !needs_downscale {
             return Ok(Self::with_body(&picture, bytes, "image/jpeg"));
         }
-        Self::from_pixels(&picture)
+        let resized = if needs_downscale {
+            picture.resize(
+                STANDARD_PHOTO_MAX_SIDE,
+                STANDARD_PHOTO_MAX_SIDE,
+                image::imageops::FilterType::Lanczos3,
+            )
+        } else {
+            picture
+        };
+        Self::from_pixels_with_quality(&resized, hd)
     }
 
     /// Encodes a picture with any see-through pixel as a PNG, which keeps its
     /// background clear (#792), and every other one as a JPEG.
+    #[cfg(test)]
     fn from_pixels(picture: &image::DynamicImage) -> Result<Self, String> {
+        Self::from_pixels_with_quality(picture, true)
+    }
+
+    fn from_pixels_with_quality(picture: &image::DynamicImage, hd: bool) -> Result<Self, String> {
         let see_through = picture
             .color()
             .has_alpha()
             .then(|| picture.to_rgba8())
             .filter(|pixels| pixels.pixels().any(|pixel| pixel[3] < u8::MAX));
         let Some(pixels) = see_through else {
+            let quality = if hd { 92 } else { 82 };
             return Ok(Self::with_body(
                 picture,
-                encode_jpeg(picture, 88)?,
+                encode_jpeg(picture, quality)?,
                 "image/jpeg",
             ));
         };
@@ -16964,6 +17210,7 @@ async fn prepare_media(
     mime: &str,
     file_name: Option<&str>,
     gif: bool,
+    hd: bool,
     uploading: Option<&Uploading>,
 ) -> Result<Prepared, String> {
     let is_picture = matches!(
@@ -16971,9 +17218,10 @@ async fn prepare_media(
         "image/jpeg" | "image/png" | "image/webp" | "image/bmp" | "image/tiff"
     );
     if is_picture {
-        let photo = tokio::task::spawn_blocking(move || InlinePhoto::from_file(bytes))
-            .await
-            .map_err(|error| error.to_string())??;
+        let photo =
+            tokio::task::spawn_blocking(move || InlinePhoto::from_file_with_quality(bytes, hd))
+                .await
+                .map_err(|error| error.to_string())??;
         return prepare_photo(client, photo, uploading).await;
     }
     let size = bytes.len() as u64;
@@ -17462,15 +17710,33 @@ fn add_mentions(message: &mut wa::Message, mentions: &[String]) {
 
 /// Marks a prepared photo for WhatsApp's view-once send path. The protocol
 /// library recognizes this field when it builds the outgoing stanza metadata.
-fn mark_view_once_photo(prepared: &mut Prepared) -> Result<(), String> {
-    if !matches!(&prepared.content, Content::Image { .. }) {
-        return Err("View once is only available for photos".to_owned());
+fn mark_view_once_media(prepared: &mut Prepared) -> Result<(), String> {
+    match &prepared.content {
+        Content::Image { .. } => {
+            let Some(image) = prepared.message.image_message.as_option_mut() else {
+                return Err("View once is only available for photos and MP4 videos".to_owned());
+            };
+            image.view_once = Some(true);
+            Ok(())
+        }
+        Content::Video {
+            gif: false,
+            note: false,
+            ..
+        } => {
+            let Some(video) = prepared.message.video_message.as_option_mut() else {
+                return Err("View once is only available for photos and MP4 videos".to_owned());
+            };
+            video.view_once = Some(true);
+            Ok(())
+        }
+        _ => Err("View once is only available for photos and MP4 videos".to_owned()),
     }
-    let Some(image) = prepared.message.image_message.as_option_mut() else {
-        return Err("View once is only available for photos".to_owned());
-    };
-    image.view_once = Some(true);
-    Ok(())
+}
+
+#[allow(dead_code)]
+fn mark_view_once_photo(prepared: &mut Prepared) -> Result<(), String> {
+    mark_view_once_media(prepared)
 }
 
 /// Keeps the outgoing photo's thumbnail on the wire, but out of its local archive.
@@ -30309,11 +30575,7 @@ mod receipt_tests {
                 false,
                 Refusal::UnsupportedViewOnce,
             ),
-            (
-                vec![PathBuf::from("clip.mp4")],
-                false,
-                Refusal::UnsupportedViewOnce,
-            ),
+            (vec![PathBuf::from("clip.mp4")], false, Refusal::Offline),
             (
                 vec![PathBuf::from("photo.bmp")],
                 false,
@@ -30333,6 +30595,7 @@ mod receipt_tests {
                     paths: paths.clone(),
                     documents,
                     view_once: true,
+                    hd: true,
                     caption: caption.clone(),
                     mentions: vec![],
                     quoting: None,
@@ -30359,6 +30622,7 @@ mod receipt_tests {
                 height: 1,
                 rgba: vec![255; 4],
                 view_once: true,
+                hd: true,
                 caption: Some("Pasted fixture".into()),
                 mentions: vec![],
                 quoting: None,
@@ -30407,6 +30671,7 @@ mod receipt_tests {
                     paths: vec!["/fixture/a.pdf".into(), "/fixture/b.png".into()],
                     documents: false,
                     view_once: false,
+                    hd: true,
                     caption: Some("Caption fixture".into()),
                     mentions: Vec::new(),
                     quoting: quoting.clone(),
@@ -30424,6 +30689,7 @@ mod receipt_tests {
                     paths: vec!["/fixture/c.png".into()],
                     documents: true,
                     view_once: false,
+                    hd: true,
                     caption: None,
                     mentions: Vec::new(),
                     quoting: quoting.clone(),
@@ -30442,6 +30708,7 @@ mod receipt_tests {
                     height: 1,
                     rgba: vec![1, 2, 3, 4],
                     view_once: false,
+                    hd: true,
                     caption: Some("Picture fixture".into()),
                     mentions: Vec::new(),
                     quoting: quoting.clone(),

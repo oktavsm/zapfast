@@ -118,6 +118,19 @@ impl Worker {
         }
         let statuses = self.archive.statuses().unwrap_or_default();
         self.emit(Event::Statuses(statuses));
+        self.emit_status_viewer_counts();
+    }
+
+    /// Emits viewer counts for every live own status post.
+    pub(super) fn emit_status_viewer_counts(&self) {
+        let counts = self.archive.status_viewer_counts().unwrap_or_default();
+        self.emit(Event::StatusViewerCounts(counts));
+    }
+
+    /// Loads the viewers list for one of our own status posts.
+    pub(super) fn load_status_viewers(&self, status_id: String) {
+        let viewers = self.archive.status_viewers(&status_id).unwrap_or_default();
+        self.emit(Event::StatusViewers { status_id, viewers });
     }
 
     /// Files one incoming (or phone-sent) status post.

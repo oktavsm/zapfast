@@ -865,6 +865,8 @@ pub struct App {
     pub pending: Vec<Staged>,
     /// Whether the single staged photo will be sent as view-once media.
     pub(crate) pending_view_once: bool,
+    /// Whether staged photos keep full resolution (HD) when sent.
+    pub(crate) pending_hd: bool,
     /// The next identity to give a staged attachment.
     next_pending_id: AttachmentId,
     /// Whether the composer plus menu is open or closing.
@@ -1413,8 +1415,8 @@ impl App {
         }
     }
 
-    /// Whether exactly one staged photo can be sent with WhatsApp's view-once
-    /// restriction. Documents and batches cannot carry this option.
+    /// Whether staged attachments (or text) can be sent with WhatsApp's view-once flag.
+    /// Documents and multi-item batches cannot carry this option.
     pub(crate) fn pending_supports_view_once(&self) -> bool {
         matches!(
             self.pending.as_slice(),
@@ -1425,8 +1427,17 @@ impl App {
         ) || matches!(
             self.pending.as_slice(),
             [Staged { item: Pending::File(path), .. }]
-                if Pending::is_view_once_photo_file(path)
-        )
+                if Pending::is_view_once_media_file(path)
+        ) || (self.pending.is_empty() && self.editing.is_none() && !self.composer.trim().is_empty())
+    }
+
+    /// Whether at least one staged photo can toggle HD vs Standard compression.
+    pub(crate) fn pending_supports_hd(&self) -> bool {
+        self.pending.iter().any(|staged| match &staged.item {
+            Pending::Picture { .. } => true,
+            Pending::File(path) => Pending::is_picture_file(path),
+            Pending::Document(_) => false,
+        })
     }
 
     fn set_pending_view_once(&mut self, view_once: bool) {
@@ -1504,6 +1515,14 @@ impl Pending {
         mime_guess2::from_path(path)
             .first_raw()
             .is_some_and(|mime| matches!(mime, "image/jpeg" | "image/png" | "image/webp"))
+    }
+
+    /// Whether this file can be sent as WhatsApp view-once media (photo or MP4 video).
+    pub fn is_view_once_media_file(path: &std::path::Path) -> bool {
+        Self::is_view_once_photo_file(path)
+            || mime_guess2::from_path(path)
+                .first_raw()
+                .is_some_and(|mime| mime == "video/mp4")
     }
 }
 
@@ -2083,6 +2102,7 @@ impl App {
             emoji_jump: None,
             pending: Vec::new(),
             pending_view_once: false,
+            pending_hd: true,
             next_pending_id: 0,
             composer_tools_open: false,
             player: Player::new(waker.clone()),
@@ -5610,6 +5630,52 @@ impl App {
                     self.toast_error(crate::blocking::localize_error(self.locale, error));
                 }
             }
+            Event::ScheduledSupport(support) => {
+                self.scheduled_support = Some(support);
+            }
+            Event::ScheduledList { chat, entries } => {
+                self.scheduled_messages.insert(chat, entries);
+            }
+            Event::ScheduledResult { chat, error } => {
+                self.schedule_busy = false;
+                if let Some(error) = error {
+                    self.schedule_error = Some(error.clone());
+                    if live {
+                        self.toast_error(error);
+                    }
+                } else {
+                    self.schedule_error = None;
+                    self.schedule_text.clear();
+                    if live {
+                        self.toast(crate::i18n::gettext(
+                            self.locale,
+                            "Scheduled message updated",
+                        ));
+                    }
+                    self.backend.send(Command::RefreshScheduled { chat });
+                }
+            }
+            Event::EventCreated { chat, error } => {
+                self.event_creating = false;
+                if let Some(error) = error {
+                    if live {
+                        self.toast_error(error);
+                    }
+                } else if live && self.dialog == Some(Dialog::CreateEvent(chat)) {
+                    self.dialog = None;
+                    self.event_draft = Default::default();
+                    self.toast(crate::i18n::gettext(self.locale, "Event created"));
+                }
+            }
+            Event::StatusViewerCounts(counts) => {
+                self.status_viewer_counts = counts;
+            }
+            Event::StatusViewers { status_id, viewers } => {
+                self.status_viewers.insert(status_id, viewers);
+            }
+            Event::HdMediaIds { chat, ids } => {
+                self.hd_media_ids.insert(chat, ids);
+            }
             Event::ChatExportProgress { request, counts } => {
                 if self
                     .chat_export
@@ -8609,14 +8675,25 @@ impl App {
             return;
         }
         // The text is on its way, so there is nothing left to restore.
+        let view_once = self.pending_view_once;
+        self.pending_view_once = false;
         self.store_draft(&chat, "");
-        self.backend.send(Command::SendText {
-            chat,
-            text,
-            quoting,
-            mentions,
-            preview,
-        });
+        if view_once {
+            self.backend.send(Command::SendViewOnceText {
+                chat,
+                text,
+                quoting,
+                mentions,
+            });
+        } else {
+            self.backend.send(Command::SendText {
+                chat,
+                text,
+                quoting,
+                mentions,
+                preview,
+            });
+        }
         self.follow_outgoing();
     }
 
@@ -8797,6 +8874,7 @@ impl App {
             return;
         }
         let view_once = self.pending_view_once;
+        let hd = self.pending_hd;
         self.pending_view_once = false;
         self.drafts.remove(&chat);
         self.draft_mentions.remove(&chat);
@@ -8870,6 +8948,7 @@ impl App {
                     height,
                     rgba,
                     view_once,
+                    hd,
                     caption,
                     mentions,
                     quoting,
@@ -8879,6 +8958,7 @@ impl App {
                     paths,
                     documents,
                     view_once,
+                    hd,
                     caption,
                     mentions,
                     quoting,
@@ -8914,6 +8994,7 @@ impl App {
             paths,
             documents: false,
             view_once: false,
+            hd: true,
             caption: None,
             mentions: Vec::new(),
             quoting: None,
@@ -10700,6 +10781,60 @@ impl App {
             }
             Action::SetPendingViewOnce(view_once) => {
                 self.set_pending_view_once(view_once);
+            }
+            Action::SetPendingHd(hd) => {
+                self.pending_hd = hd;
+            }
+            Action::DownloadHdMedia { chat, message } => {
+                self.backend
+                    .send(Command::DownloadHdMedia { chat, message });
+            }
+            Action::ScheduleText {
+                chat,
+                text,
+                send_at,
+            } => {
+                self.schedule_busy = true;
+                self.schedule_error = None;
+                self.backend.send(Command::ScheduleText {
+                    chat,
+                    text,
+                    send_at,
+                });
+            }
+            Action::UnscheduleMessage {
+                chat,
+                id,
+                reveal_key_id,
+            } => {
+                self.backend.send(Command::UnscheduleMessage {
+                    chat,
+                    id,
+                    reveal_key_id,
+                });
+            }
+            Action::RefreshScheduled(chat) => {
+                self.backend.send(Command::RefreshScheduled { chat });
+            }
+            Action::CreateEvent { chat, draft } => {
+                if !self.event_creating {
+                    self.event_creating = true;
+                    self.backend.send(Command::CreateEvent { chat, draft });
+                }
+            }
+            Action::RespondEvent {
+                chat,
+                message,
+                response,
+            } => {
+                self.backend.send(Command::RespondEvent {
+                    chat,
+                    event_id: message,
+                    response,
+                });
+            }
+            Action::LoadStatusViewers(status_id) => {
+                self.backend.send(Command::LoadStatusViewers { status_id });
             }
             Action::EditPicture(target) => {
                 // Whatever was being waited for is not what is wanted now.
@@ -14214,11 +14349,21 @@ impl App {
                     return;
                 }
                 let quoting = self.reply_to.take();
-                self.backend.send(Command::SendVoice {
-                    chat,
-                    samples,
-                    quoting,
-                });
+                let view_once = self.pending_view_once;
+                self.pending_view_once = false;
+                if view_once {
+                    self.backend.send(Command::SendViewOnceVoice {
+                        chat,
+                        samples,
+                        quoting,
+                    });
+                } else {
+                    self.backend.send(Command::SendVoice {
+                        chat,
+                        samples,
+                        quoting,
+                    });
+                }
                 self.follow_sent_chat();
             }
             Err(error) => self.recording_failed(&error),

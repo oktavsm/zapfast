@@ -563,8 +563,11 @@ pub enum Command {
         /// Sends every file as a document with its original bytes, instead
         /// of turning pictures, videos and audio into media messages.
         documents: bool,
-        /// Sends the one supported photo as a WhatsApp view-once message.
+        /// Sends the one supported photo or MP4 video as a WhatsApp view-once message.
         view_once: bool,
+        /// Keeps photo at full resolution (HD) instead of compressing to standard size.
+        #[allow(dead_code)]
+        hd: bool,
         caption: Option<String>,
         mentions: Vec<String>,
         /// The message the first file replies to.
@@ -578,9 +581,109 @@ pub enum Command {
         rgba: Vec<u8>,
         /// Sends this pasted picture as a WhatsApp view-once message.
         view_once: bool,
+        hd: bool,
         caption: Option<String>,
         mentions: Vec<String>,
         quoting: Option<crate::model::ReplyTarget>,
+    },
+    /// Experimental: sends a text message with `ExtendedTextMessage.view_once = true`.
+    SendViewOnceText {
+        chat: ChatId,
+        text: String,
+        quoting: Option<crate::model::ReplyTarget>,
+        mentions: Vec<String>,
+    },
+    /// Sends a voice note (PTT) wrapped in `view_once_message_v2_extension`.
+    SendViewOnceVoice {
+        chat: ChatId,
+        samples: Vec<f32>,
+        quoting: Option<crate::model::ReplyTarget>,
+    },
+    /// Downloads the paired HD child copy for a received photo or video.
+    DownloadHdMedia {
+        chat: ChatId,
+        message: String,
+    },
+    /// Internal: async completion of HD child download.
+    HdMediaDownloaded {
+        session: u64,
+        chat: ChatId,
+        message: String,
+        outcome: Result<(PathBuf, Option<u32>, Option<u32>, u64), String>,
+    },
+    /// Checks server AB props and lists pending scheduled messages for `chat`.
+    RefreshScheduled {
+        chat: ChatId,
+    },
+    /// Prepares and publishes a native scheduled text message.
+    ScheduleText {
+        chat: ChatId,
+        text: String,
+        send_at: u64,
+    },
+    /// Internal: async result of `prepared.publish()`.
+    ScheduledPublished {
+        session: u64,
+        chat: ChatId,
+        id: String,
+        error: Option<String>,
+    },
+    /// Internal: persists recovery data for a prepared schedule before `publish()`.
+    ScheduledPrepared {
+        session: u64,
+        chat: ChatId,
+        id: String,
+        reveal_key_id: String,
+        reveal_key: Vec<u8>,
+        scheduled_at: i64,
+        sender: ChatId,
+        raw: Vec<u8>,
+        body_preview: String,
+        saved: tokio::sync::oneshot::Sender<Result<(), String>>,
+    },
+    /// Cancels a pending scheduled message.
+    UnscheduleMessage {
+        chat: ChatId,
+        id: String,
+        reveal_key_id: String,
+    },
+    /// Internal: async result of `unschedule()`.
+    Unscheduled {
+        session: u64,
+        chat: ChatId,
+        id: String,
+        error: Option<String>,
+    },
+    /// Creates a native WhatsApp event in `chat`.
+    CreateEvent {
+        chat: ChatId,
+        draft: crate::model::EventDraft,
+    },
+    /// Internal: async result of `client.events().create()`.
+    EventCreated {
+        session: u64,
+        chat: ChatId,
+        draft: crate::model::EventDraft,
+        outcome: Result<(String, Vec<u8>, String), String>,
+    },
+    /// Sends an RSVP to a native WhatsApp event.
+    RespondEvent {
+        chat: ChatId,
+        event_id: String,
+        response: crate::model::EventRsvp,
+    },
+    /// Internal: async result of `client.events().respond_raw()`.
+    EventResponded {
+        session: u64,
+        chat: ChatId,
+        event_id: String,
+        sender: String,
+        response: crate::model::EventRsvp,
+        error: Option<String>,
+    },
+    /// Loads the viewers list for one of our own status posts.
+    LoadStatusViewers {
+        status_id: String,
     },
     /// Syncs chat mute state. `Some(0)` is indefinite and `None` unmutes.
     SetMuted(ChatId, Option<i64>),
@@ -1526,6 +1629,35 @@ pub enum Event {
         chat: ChatId,
         message: String,
         error: Option<String>,
+    },
+    /// Server AB rollout flags for native scheduled message sending.
+    ScheduledSupport(crate::model::ScheduledSupport),
+    /// Pending scheduled messages for one chat.
+    ScheduledList {
+        chat: ChatId,
+        entries: Vec<crate::model::ScheduledMessageEntry>,
+    },
+    /// Result of scheduling or unscheduling a message.
+    ScheduledResult {
+        chat: ChatId,
+        error: Option<String>,
+    },
+    /// Result of creating a native WhatsApp event.
+    EventCreated {
+        chat: ChatId,
+        error: Option<String>,
+    },
+    /// Viewer counts for all live own statuses.
+    StatusViewerCounts(std::collections::HashMap<String, usize>),
+    /// Full viewer list for a single own status post.
+    StatusViewers {
+        status_id: String,
+        viewers: Vec<crate::model::StatusViewer>,
+    },
+    /// Message ids in `chat` that have a paired HD child copy available.
+    HdMediaIds {
+        chat: ChatId,
+        ids: std::collections::HashSet<String>,
     },
     Link(LinkStatus),
     /// Linked account identity.

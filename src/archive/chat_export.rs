@@ -270,6 +270,15 @@ fn readable(content: &Content) -> String {
                 .collect::<Vec<_>>()
                 .join("\n")
         ),
+        Content::Event {
+            name, description, ..
+        } => format!(
+            "Event: {name}{}",
+            description
+                .as_ref()
+                .map(|d| format!("\n{d}"))
+                .unwrap_or_default()
+        ),
         Content::Location {
             latitude,
             longitude,

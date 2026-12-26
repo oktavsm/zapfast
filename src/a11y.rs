@@ -283,6 +283,7 @@ pub fn content_description(locale: Locale, content: &Content, text: &str) -> Str
                 ("count", &options.len().to_string()),
             ],
         ),
+        Content::Event { name, .. } => format!("{}: {name}", gettext(locale, "Event")),
         Content::LiveLocation { .. } => gettext(locale, "Live location ended").into_owned(),
         Content::DisappearingTimer { seconds } => {
             crate::util::disappearing_line(locale, Some(*seconds))

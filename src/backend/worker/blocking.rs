@@ -221,6 +221,17 @@ impl Worker {
                     caption,
                 },
             ),
+            Command::SendViewOnceText {
+                chat,
+                text,
+                quoting,
+                ..
+            } => (chat, quoting, Unsent::Text(text)),
+            Command::SendViewOnceVoice {
+                chat,
+                samples,
+                quoting,
+            } => (chat, quoting, Unsent::Voice(samples)),
             Command::SendVoice {
                 chat,
                 samples,
