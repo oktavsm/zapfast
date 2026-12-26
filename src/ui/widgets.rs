@@ -1941,7 +1941,7 @@ fn chip_scroll_button(
             palette.secondary
         },
     );
-    response.on_hover_text(label)
+    response.bidi_hover_text(label)
 }
 
 /// How far the shadow of a bar or panel reaches over the content beside it.

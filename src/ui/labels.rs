@@ -179,7 +179,7 @@ pub fn paint_card_pills(
     let hidden = labels.len() - drawn;
     if hidden > 0 && right - x >= 22.0 {
         let more = format!("+{hidden}");
-        let more_galley = painter.layout_no_wrap(more, font, palette.secondary);
+        let more_galley = painter.bidi_layout_no_wrap(more, font, palette.secondary);
         let more_width = (more_galley.size().x + 12.0).min(right - x);
         let more_rect = Rect::from_min_size(pos2(x, top), vec2(more_width, PILL_HEIGHT));
         painter.rect_filled(more_rect, PILL_RADIUS, palette.surface);
@@ -611,9 +611,11 @@ pub fn manager(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         } else {
             (palette.surface_active, palette.outline, palette.secondary)
         };
-        let badge_galley =
-            ui.painter()
-                .layout_no_wrap(badge_text.into_owned(), theme::medium(10.5), badge_fg);
+        let badge_galley = ui.painter().bidi_layout_no_wrap(
+            badge_text.into_owned(),
+            theme::medium(10.5),
+            badge_fg,
+        );
         let badge_width = badge_galley.size().x + 12.0;
         let badge_height = 17.0;
 
@@ -689,7 +691,7 @@ pub fn manager(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             if promote_btn.clicked() {
                 promote = Some(label.id.clone());
             }
-            promote_btn.on_hover_text(tip.as_ref());
+            promote_btn.bidi_hover_text(tip.as_ref());
         }
 
         let can_up = index > 0;
@@ -724,7 +726,7 @@ pub fn manager(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             reorder = Some((label.id.clone(), true));
         }
         if can_up {
-            up_btn.on_hover_text(up_tip.as_ref());
+            up_btn.bidi_hover_text(up_tip.as_ref());
         }
 
         let can_down = index + 1 < total;
@@ -760,7 +762,7 @@ pub fn manager(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             reorder = Some((label.id.clone(), false));
         }
         if can_down {
-            down_btn.on_hover_text(down_tip.as_ref());
+            down_btn.bidi_hover_text(down_tip.as_ref());
         }
 
         let edit = ui.interact(

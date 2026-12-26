@@ -897,11 +897,6 @@ pub enum Command {
         session: u64,
         result: Result<PathBuf, String>,
     },
-    /// Internal: a favorite audio sticker's sound finished downloading.
-    FavoriteAudioFetched {
-        hash: String,
-        result: Result<PathBuf, String>,
-    },
     /// Takes a sticker out of Recent here and on the phone.
     RemoveRecentSticker {
         path: PathBuf,

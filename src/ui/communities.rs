@@ -5,7 +5,7 @@ use egui::{
 };
 
 use crate::app::App;
-use crate::bidi::{PainterExt as _, ResponseExt as _};
+use crate::bidi::{PainterExt as _, ResponseExt as _, TextEditExt as _};
 use crate::i18n::{Locale, gettext, ngettext};
 use crate::model::{Action, Chat, CommunityInfo, CommunitySubgroup, Dialog};
 use crate::theme::{self, Icon, Palette};
@@ -464,7 +464,7 @@ fn entry_row_ltr(app: &mut App, ui: &mut egui::Ui, entry: Entry<'_>) -> (egui::R
             Rect::from_center_size(toggle_rect.center(), Vec2::splat(14.0)),
         );
         toggle_clicked = toggle_response
-            .on_hover_text(toggle_label.as_ref())
+            .bidi_hover_text(toggle_label.as_ref())
             .clicked();
         line_right -= 24.0;
     }
@@ -523,15 +523,26 @@ fn community_rows(
     stop_index: &mut u16,
 ) {
     super::mirror::row(ui, |ui| {
-        community_rows_ltr(app, ui, community, needle, stop_index)
+        community_rows_ltr(
+            app,
+            ui,
+            community,
+            needle,
+            can_move_up,
+            can_move_down,
+            stop_index,
+        )
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn community_rows_ltr(
     app: &mut App,
     ui: &mut egui::Ui,
     community: &CommunityInfo,
     needle: &str,
+    can_move_up: bool,
+    can_move_down: bool,
     stop_index: &mut u16,
 ) {
     let palette = app.palette;
@@ -1310,7 +1321,7 @@ fn unjoined_subgroup_row(
     overview_stop: &mut u16,
 ) {
     super::mirror::row(ui, |ui| {
-        unjoined_subgroup_row_ltr(app, ui, community, sg, stop)
+        unjoined_subgroup_row_ltr(app, ui, community, sg, can_manage, overview_stop)
     })
 }
 
@@ -1319,7 +1330,8 @@ fn unjoined_subgroup_row_ltr(
     ui: &mut egui::Ui,
     community: &CommunityInfo,
     sg: &CommunitySubgroup,
-    stop: Stop,
+    can_manage: bool,
+    overview_stop: &mut u16,
 ) {
     let palette = app.palette;
     let locale = app.locale;
@@ -1382,7 +1394,7 @@ fn unjoined_subgroup_row_ltr(
         let remove_full = gettext(locale, "Remove from community");
         let remove_button = theme::pill_button(&mut child, &palette, remove_label.as_ref(), false)
             .tab_stop(stop)
-            .on_hover_text(remove_full.as_ref());
+            .bidi_hover_text(remove_full.as_ref());
         theme::reveal_focus(&remove_button);
         remove_button.widget_info(|| {
             egui::WidgetInfo::labeled(
@@ -1404,7 +1416,10 @@ fn unjoined_subgroup_row_ltr(
     // Where the leftmost button is, in the row's own unmirrored layout.
     let right = super::mirror::place(
         ui,
-        Rect::from_min_max(pos2(text_right + 8.0, rect.top()), pos2(rect.right(), rect.bottom())),
+        Rect::from_min_max(
+            pos2(text_right + 8.0, rect.top()),
+            pos2(rect.right(), rect.bottom()),
+        ),
     )
     .left()
         - 8.0;
@@ -1865,10 +1880,12 @@ pub fn create_dialog(app: &mut App, ui: &mut egui::Ui) {
                 !busy,
                 egui::TextEdit::singleline(&mut name)
                     .id(egui::Id::unique("create-community-name"))
-                    .hint_text(
+                    .bidi_hint_text(
+                        ui,
                         egui::RichText::new(gettext(locale, "e.g. Product Team").as_ref())
                             .color(palette.dim)
                             .font(theme::regular(13.5)),
+                        theme::regular(13.5),
                     )
                     .font(theme::regular(13.5))
                     .text_color(palette.text)
@@ -1910,12 +1927,14 @@ pub fn create_dialog(app: &mut App, ui: &mut egui::Ui) {
                         !busy,
                         egui::TextEdit::multiline(&mut description)
                             .id(egui::Id::unique("create-community-description"))
-                            .hint_text(
+                            .bidi_hint_text(
+                                ui,
                                 egui::RichText::new(
                                     gettext(locale, "What is this community about?").as_ref(),
                                 )
                                 .color(palette.dim)
                                 .font(theme::regular(13.5)),
+                                theme::regular(13.5),
                             )
                             .font(theme::regular(13.5))
                             .text_color(palette.text)
@@ -2282,10 +2301,12 @@ pub fn create_subgroup_dialog(app: &mut App, ui: &mut egui::Ui, community_id: &s
                         !busy,
                         egui::TextEdit::singleline(&mut name)
                             .id(egui::Id::unique(("create-subgroup-name", community_id)))
-                            .hint_text(
+                            .bidi_hint_text(
+                                ui,
                                 egui::RichText::new(gettext(locale, "Group subject").as_ref())
                                     .color(palette.dim)
                                     .font(theme::regular(13.5)),
+                                theme::regular(13.5),
                             )
                             .font(theme::regular(13.5))
                             .text_color(palette.text)
@@ -2626,7 +2647,7 @@ pub fn members_dialog(app: &mut App, ui: &mut egui::Ui, community_id: &str) {
             let add_label = gettext(locale, "Add members");
             let add_width = ui
                 .painter()
-                .layout_no_wrap(
+                .bidi_layout_no_wrap(
                     add_label.as_ref().to_owned(),
                     theme::medium(13.0),
                     palette.text,
@@ -3034,10 +3055,12 @@ pub fn edit_info_dialog(app: &mut App, ui: &mut egui::Ui, community_id: &str) {
                 !busy,
                 egui::TextEdit::singleline(&mut name)
                     .id(egui::Id::unique(("edit-community-name", community_id)))
-                    .hint_text(
+                    .bidi_hint_text(
+                        ui,
                         egui::RichText::new(gettext(locale, "Community name").as_ref())
                             .color(palette.dim)
                             .font(theme::regular(13.5)),
+                        theme::regular(13.5),
                     )
                     .font(theme::regular(13.5))
                     .text_color(palette.text)
@@ -3082,12 +3105,14 @@ pub fn edit_info_dialog(app: &mut App, ui: &mut egui::Ui, community_id: &str) {
                                 "edit-community-description",
                                 community_id,
                             )))
-                            .hint_text(
+                            .bidi_hint_text(
+                                ui,
                                 egui::RichText::new(
                                     gettext(locale, "What is this community about?").as_ref(),
                                 )
                                 .color(palette.dim)
                                 .font(theme::regular(13.5)),
+                                theme::regular(13.5),
                             )
                             .font(theme::regular(13.5))
                             .text_color(palette.text)

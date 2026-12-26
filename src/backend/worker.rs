@@ -1790,15 +1790,6 @@ pub async fn run(
 }
 
 impl Worker {
-    fn is_current_logged_out(&self, event: &RuntimeEvent) -> bool {
-        matches!(
-            event,
-            RuntimeEvent::WhatsApp { session, event }
-                if *session == self.account_session
-                    && matches!(&**event, wa_events::Event::LoggedOut(_))
-        )
-    }
-
     /// Handles `first` and the events already waiting behind it, up to
     /// `EVENT_BATCH` or `EVENT_BATCH_TIME`, with their archive writes
     /// committed together. A first sync brings thousands of deletions and
@@ -1812,7 +1803,7 @@ impl Worker {
         let mut batched = self.open_batch();
         self.runtime_event_in_batch(first, &mut batched).await;
         let started = Instant::now();
-        let mut logged_out = false;
+        let logged_out = false;
         for _ in 1..EVENT_BATCH {
             if self.pending_logout_restart || started.elapsed() >= EVENT_BATCH_TIME {
                 break;
@@ -4947,7 +4938,7 @@ impl Worker {
                         ));
                         return;
                     }
-                    self.reset_account_state();
+                    self.reset_account_state().await;
                 }
                 Err(error) => {
                     log::warn!("could not clear the archive: {error}");
@@ -5001,7 +4992,7 @@ impl Worker {
                 ));
                 return;
             }
-            self.reset_account_state();
+            self.reset_account_state().await;
         }
         if matches!(path.try_exists(), Ok(false))
             && let Err(error) = self.archive.reset_call_log_state()
@@ -6799,7 +6790,7 @@ impl Worker {
     /// clears UI collections, and emits `LinkStatus::LoggedOut`. Shared by
     /// `on_logged_out` and `start_bot`'s deferred cleanup recovery so a retry
     /// after an initial failure performs the exact same account reset.
-    fn reset_account_state(&mut self) {
+    async fn reset_account_state(&mut self) {
         self.contact_generation = self.contact_generation.wrapping_add(1);
         self.privacy_generation = self.privacy_generation.wrapping_add(1);
         self.wasa_roots_recovered = true;
@@ -6909,7 +6900,10 @@ impl Worker {
             self.emit_communities();
         }
         self.emit(Event::Drafts(Vec::new()));
-        self.emit(Event::CallLog(Vec::new()));
+        self.emit(Event::CallLog {
+            entries: Vec::new(),
+            session: self.account_session,
+        });
         self.privacy_ready = false;
         self.privacy_confirmed = false;
         self.privacy_snapshot = false;
@@ -7029,7 +7023,7 @@ impl Worker {
         } else {
             false
         };
-        self.reset_account_state();
+        self.reset_account_state().await;
         if !clear_ok {
             self.set_status(LinkStatus::Failed(
                 crate::i18n::gettext(
@@ -16285,7 +16279,6 @@ impl Worker {
             }
         });
     }
-
 
     /// Dispatches a selected GIF with its explicit quote and returns both on refusal.
     fn send_gif(&mut self, chat: ChatId, gif: Gif, quoting: Option<crate::model::ReplyTarget>) {
@@ -37200,29 +37193,6 @@ mod lottie_sticker_tests {
             context_of(&message).and_then(|ctx| ctx.stanza_id.as_deref()),
             Some("reply-to-1")
         );
-    }
-
-    #[test]
-    fn wrap_sticker_message_wraps_audio_stickers_for_sending() {
-        let mut sticker = wa::message::StickerMessage::default();
-        sticker.mimetype = Some("image/webp".to_owned());
-        let plain = wrap_sticker_message(sticker.clone(), None);
-        assert!(plain.sticker_message.is_set());
-        assert!(plain.audio_sticker_message.is_unset());
-        assert!(sticker_audio_of(&plain).is_none());
-
-        let mut audio = wa::message::AudioMessage::default();
-        audio.mimetype = Some("audio/ogg; codecs=opus".to_owned());
-        audio.seconds = Some(3);
-        let with_sound = wrap_sticker_message(sticker, Some(audio));
-        assert!(with_sound.sticker_message.is_unset());
-        assert!(with_sound.audio_sticker_message.is_set());
-        let parsed = sticker_audio_of(&with_sound).expect("audio attached");
-        assert_eq!(parsed.seconds, Some(3));
-        assert!(matches!(
-            classify(&with_sound),
-            Some(Content::Sticker { audio: Some(_), .. })
-        ));
     }
 
     #[test]

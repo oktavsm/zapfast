@@ -1464,7 +1464,10 @@ impl Worker {
     /// Hands the Calls page this account's calls.
     pub(super) fn emit_call_log(&mut self) {
         if self.pending_archive_clear {
-            self.emit(Event::CallLog(Vec::new()));
+            self.emit(Event::CallLog {
+                entries: Vec::new(),
+                session: self.account_session,
+            });
             return;
         }
         match self.archive.call_log(crate::archive::CALL_LOG_LIMIT) {
