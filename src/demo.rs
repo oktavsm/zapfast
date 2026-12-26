@@ -17732,7 +17732,11 @@ mod tests {
             let ctx = egui::Context::default();
             app.attach(&ctx);
             render(&mut app, &ctx);
-            assert!(control(&ctx, Stop::ViewOnce).is_none(), "{kind}");
+            if kind == "video" {
+                assert!(control(&ctx, Stop::ViewOnce).is_some(), "{kind}");
+            } else {
+                assert!(control(&ctx, Stop::ViewOnce).is_none(), "{kind}");
+            }
         }
     }
 

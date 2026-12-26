@@ -1064,6 +1064,31 @@ pub enum Content {
         #[serde(default)]
         state: PollState,
     },
+    /// A WhatsApp event message with decrypted RSVP counts.
+    #[serde(rename = "event")]
+    Event {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_time: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end_time: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        location_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        join_link: Option<String>,
+        #[serde(default)]
+        canceled: bool,
+        #[serde(default)]
+        going: usize,
+        #[serde(default)]
+        maybe: usize,
+        #[serde(default)]
+        not_going: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        my_response: Option<EventRsvp>,
+    },
     /// "This message was deleted."
     Revoked,
     /// A disappearing-message timer change, drawn as a centred system row
@@ -1291,6 +1316,56 @@ pub struct PollVoter {
     pub from_me: bool,
     pub timestamp: i64,
     pub choices: Vec<usize>,
+}
+
+/// RSVP choice for a WhatsApp event message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventRsvp {
+    Going,
+    Maybe,
+    NotGoing,
+}
+
+/// Form draft for creating a native WhatsApp event.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EventDraft {
+    pub name: String,
+    pub description: Option<String>,
+    pub start_time: Option<i64>,
+    pub end_time: Option<i64>,
+    pub location_name: Option<String>,
+    pub join_link: Option<String>,
+}
+
+/// A pending native scheduled message tracked in the local archive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduledMessageEntry {
+    pub chat: ChatId,
+    pub id: String,
+    pub reveal_key_id: String,
+    pub scheduled_at: i64,
+    pub from_me: bool,
+    pub sender: ChatId,
+    pub body_preview: Option<String>,
+    pub status: String,
+}
+
+/// Server AB rollout flags for native scheduled message sending.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScheduledSupport {
+    pub text: bool,
+    pub media: bool,
+    pub min_secs: u64,
+    pub max_secs: u64,
+}
+
+/// One viewer who opened one of our own statuses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusViewer {
+    pub viewer: ChatId,
+    pub name: Option<String>,
+    pub timestamp: i64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1580,6 +1655,15 @@ impl Content {
                 name.iter().chain(caption).map(String::as_str).collect()
             }
             Self::Poll { question, .. } => vec![question],
+            Self::Event {
+                name,
+                description,
+                location_name,
+                ..
+            } => std::iter::once(name.as_str())
+                .chain(description.as_deref())
+                .chain(location_name.as_deref())
+                .collect(),
             Self::Contact { display_name, .. } => vec![display_name],
             Self::Location { name, .. } => name.as_deref().into_iter().collect(),
             _ => Vec::new(),
@@ -1750,6 +1834,7 @@ impl Content {
                 .to_owned(),
             Self::Contact { display_name, .. } => format!("Contact: {display_name}"),
             Self::Poll { question, .. } => format!("Poll: {question}"),
+            Self::Event { name, .. } => format!("Event: {name}"),
             Self::DisappearingTimer { seconds } => {
                 crate::util::disappearing_line(crate::i18n::Locale::English, Some(*seconds))
                     .unwrap_or_else(|| "Disappearing messages changed".to_owned())
@@ -3621,6 +3706,10 @@ pub enum Dialog {
         messages: Vec<String>,
     },
     CreatePoll(ChatId),
+    /// Schedules a native WhatsApp message and lists pending ones for the chat.
+    ScheduleMessage(ChatId),
+    /// Creates a native WhatsApp event in the chat.
+    CreateEvent(ChatId),
     /// Picks the spot to send, from coordinates or a map link.
     SendLocation(ChatId),
     /// Picks a contact to send to the chat as a contact card.
@@ -4053,6 +4142,40 @@ pub enum Action {
         chat: ChatId,
         draft: PollDraft,
     },
+    /// Toggles HD full-resolution sending for staged photos.
+    SetPendingHd(bool),
+    /// Downloads the paired HD child copy for an incoming photo or video.
+    DownloadHdMedia {
+        chat: ChatId,
+        message: String,
+    },
+    /// Schedules a native WhatsApp text message for `send_at` (Unix seconds).
+    ScheduleText {
+        chat: ChatId,
+        text: String,
+        send_at: u64,
+    },
+    /// Cancels a pending scheduled message.
+    UnscheduleMessage {
+        chat: ChatId,
+        id: String,
+        reveal_key_id: String,
+    },
+    /// Refreshes pending scheduled messages and server support status.
+    RefreshScheduled(ChatId),
+    /// Creates a native WhatsApp event in `chat`.
+    CreateEvent {
+        chat: ChatId,
+        draft: EventDraft,
+    },
+    /// Sends an RSVP for an event message.
+    RespondEvent {
+        chat: ChatId,
+        message: String,
+        response: EventRsvp,
+    },
+    /// Loads the viewers list for one of our own statuses.
+    LoadStatusViewers(String),
     RefreshPoll {
         chat: ChatId,
         message: String,

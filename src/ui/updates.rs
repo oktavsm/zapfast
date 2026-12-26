@@ -567,6 +567,105 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
         {
             actions.push(Action::NextStatus);
         }
+        if status.from_me {
+            let count = app
+                .status_viewer_counts
+                .get(&status.id)
+                .copied()
+                .unwrap_or(0);
+            let label = format!("{count} {}", gettext(locale, "views"));
+            let btn_rect = Rect::from_center_size(
+                pos2(card.center().x, card.bottom() - 28.0),
+                vec2(120.0, 28.0),
+            );
+            let mut btn_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(btn_rect)
+                    .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+            );
+            let resp = theme::pill_button(&mut btn_ui, &palette, &label, false);
+            if resp.clicked() {
+                actions.push(Action::LoadStatusViewers(status.id.clone()));
+                let open_id = egui::Id::unique(("status-viewers-open", &status.id));
+                ui.ctx().data_mut(|data| {
+                    let cur = data.get_temp::<bool>(open_id).unwrap_or(false);
+                    data.insert_temp(open_id, !cur);
+                });
+            }
+            let open_id = egui::Id::unique(("status-viewers-open", &status.id));
+            if ui
+                .ctx()
+                .data(|data| data.get_temp::<bool>(open_id).unwrap_or(false))
+            {
+                let viewers = app
+                    .status_viewers
+                    .get(&status.id)
+                    .cloned()
+                    .unwrap_or_default();
+                let list_rect = Rect::from_min_size(
+                    pos2(
+                        card.center().x - 130.0,
+                        (card.bottom() - 210.0).max(card.top() + 8.0),
+                    ),
+                    vec2(260.0, 160.0),
+                );
+                let mut list_ui = ui.new_child(egui::UiBuilder::new().max_rect(list_rect));
+                Frame::new()
+                    .fill(palette.overlay)
+                    .stroke(egui::Stroke::new(1.0, palette.outline))
+                    .corner_radius(egui::CornerRadius::same(10))
+                    .inner_margin(Margin::same(10))
+                    .show(&mut list_ui, |ui| {
+                        ui.horizontal(|ui| {
+                            theme::icon(ui, Icon::Eye, 14.0, palette.accent);
+                            theme::text(
+                                ui,
+                                gettext(locale, "Viewed by"),
+                                theme::semibold(13.0),
+                                palette.text,
+                            );
+                        });
+                        ui.add_space(4.0);
+                        if viewers.is_empty() {
+                            theme::text(
+                                ui,
+                                gettext(locale, "No views yet"),
+                                theme::regular(12.5),
+                                palette.dim,
+                            );
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .id_salt(("status-viewers-scroll", &status.id))
+                                .max_height(110.0)
+                                .show(ui, |ui| {
+                                    for entry in viewers {
+                                        let who = entry
+                                            .name
+                                            .clone()
+                                            .unwrap_or_else(|| app.display_name(&entry.viewer));
+                                        ui.horizontal(|ui| {
+                                            theme::text(ui, who, theme::medium(12.5), palette.text);
+                                            ui.with_layout(
+                                                super::mirror::from_end(ui, Align::Center),
+                                                |ui| {
+                                                    theme::text(
+                                                        ui,
+                                                        crate::util::chat_stamp(
+                                                            locale,
+                                                            entry.timestamp,
+                                                        ),
+                                                        theme::regular(11.0),
+                                                        palette.dim,
+                                                    );
+                                                },
+                                            );
+                                        });
+                                    }
+                                });
+                        }
+                    });
+            }
+        }
     });
     // Arrow keys step through the run while no field holds the keyboard.
     if !ui.memory(|memory| memory.focused().is_some()) {

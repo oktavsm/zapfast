@@ -27,6 +27,7 @@ pub use labels::{
     DEFAULT_COLOR, LABEL_LIMIT, LIST_TYPE_CUSTOM, NAME_LIMIT, QueuedLabelAssociation,
     QueuedLabelEdit, QueuedLabelReorder, wa_color_hex, wa_color_index,
 };
+mod native;
 mod pins;
 pub use pins::{Pinned, Pinner};
 mod polls;
@@ -799,6 +800,7 @@ impl Archive {
         connection.execute_batch(favorites::SCHEMA)?;
         connection.execute_batch(stars::SCHEMA)?;
         connection.execute_batch(pins::SCHEMA)?;
+        native::init(&connection)?;
         for (table, column, definition) in MIGRATIONS {
             let exists = connection
                 .prepare(&format!("PRAGMA table_info({table})"))?
@@ -3968,6 +3970,7 @@ impl Archive {
     pub fn prune_statuses(&self, before: i64) -> Result<()> {
         self.connection
             .execute("DELETE FROM statuses WHERE timestamp < ?1", params![before])?;
+        self.prune_status_views()?;
         Ok(())
     }
 
@@ -3977,6 +3980,7 @@ impl Archive {
         let transaction = Batch::begin(&self.connection)?;
         self.delete_message(STATUS_CHAT, id)?;
         transaction.execute("DELETE FROM statuses WHERE id = ?1", params![id])?;
+        transaction.execute("DELETE FROM status_views WHERE status_id = ?1", params![id])?;
         transaction.commit()
     }
 
@@ -4099,6 +4103,7 @@ impl Archive {
         batch.execute_batch(
             "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM cleared_calls; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM lids; DELETE FROM drafts; DELETE FROM message_pins; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM label_tombstones; DELETE FROM reserved_remote_label_ids; DELETE FROM chat_label_state; DELETE FROM provisional_chat_labels; DELETE FROM label_edit_queue; DELETE FROM label_association_queue; DELETE FROM label_reorder_queue; DELETE FROM pending_remote_chat_labels; DELETE FROM stickers; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes; DELETE FROM meta;",
         )?;
+        native::clear(&self.connection)?;
         batch.commit()
     }
 }

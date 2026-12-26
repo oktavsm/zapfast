@@ -2222,6 +2222,23 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 {
                     app.actions.push(Action::SetPendingViewOnce(!app.pending_view_once));
                 }
+                if app.editing.is_none() && app.pending_supports_hd() {
+                    let hd_on = app.pending_hd;
+                    last_line(ui, line, |ui| {
+                        let btn = theme::pill_button(ui, &palette, "HD", hd_on)
+                            .bidi_hover_text(
+                                crate::i18n::gettext(
+                                    app.locale,
+                                    "Toggle HD full-resolution photo sending",
+                                )
+                                .as_ref(),
+                            );
+                        if btn.clicked() {
+                            app.actions.push(Action::SetPendingHd(!hd_on));
+                        }
+                        btn
+                    });
+                }
                 let ready = !app.composer.trim().is_empty()
                     || (!app.pending.is_empty() && app.editing.is_none())
                     || (unsent_voice.is_some() && app.editing.is_none());
@@ -2550,6 +2567,22 @@ fn composer_tools_menu(app: &mut App, chat: &Chat, plus: &egui::Response) {
                 if widgets::menu_item(ui, &app.palette, Some(Icon::ListChecks), &create_poll) {
                     app.actions
                         .push(Action::ShowDialog(Dialog::CreatePoll(chat.id.clone())));
+                }
+                let create_event = crate::i18n::gettext(app.locale, "Create event");
+                if widgets::menu_item(ui, &app.palette, Some(Icon::Calendar), &create_event) {
+                    app.event_draft = Default::default();
+                    app.actions
+                        .push(Action::ShowDialog(Dialog::CreateEvent(chat.id.clone())));
+                }
+                let schedule_msg = crate::i18n::gettext(app.locale, "Schedule message");
+                if widgets::menu_item(ui, &app.palette, Some(Icon::Clock), &schedule_msg) {
+                    if !app.composer.trim().is_empty() {
+                        app.schedule_text = app.composer.clone();
+                    }
+                    app.schedule_error = None;
+                    app.actions.push(Action::RefreshScheduled(chat.id.clone()));
+                    app.actions
+                        .push(Action::ShowDialog(Dialog::ScheduleMessage(chat.id.clone())));
                 }
             });
     }
@@ -2909,6 +2942,7 @@ struct View<'a> {
     connected: bool,
     account_receipts_off: bool,
     poll_voting: &'a HashSet<(ChatId, String)>,
+    hd_media_ids: Option<&'a HashSet<String>>,
     interactive_pending: &'a HashSet<(ChatId, String)>,
     /// Whether this chat is selecting whole messages.
     selecting: bool,
@@ -3395,6 +3429,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         connected: app.link.is_connected(),
         account_receipts_off: app.account_receipts_off,
         poll_voting: &app.poll_voting,
+        hd_media_ids: app.hd_media_ids.get(&chat.id),
         interactive_pending: &app.interactive_sending,
         selecting: app
             .selection
@@ -5902,6 +5937,7 @@ fn message_copy_row(
         Content::Contact { display_name, .. } => Some(format!("[contact: {display_name}]")),
         Content::StickerPack { name, .. } => Some(format!("[sticker pack: {name}]")),
         Content::Poll { question, .. } => Some(format!("[poll: {question}]")),
+        Content::Event { name, .. } => Some(format!("[event: {name}]")),
         Content::Interactive {
             card: Some(card), ..
         } if card.image.is_some() || card.carousel.iter().any(|card| card.image.is_some()) => {
@@ -6520,6 +6556,25 @@ fn bubble_frame(
                 actions,
             );
         }
+        if matches!(
+            message.content,
+            Content::Image { .. } | Content::Video { .. }
+        ) && view
+            .hd_media_ids
+            .is_some_and(|ids| ids.contains(&message.id))
+            && theme::pill_button(
+                ui,
+                &palette,
+                crate::i18n::gettext(view.locale, "Download HD").as_ref(),
+                false,
+            )
+            .clicked()
+        {
+            actions.push(Action::DownloadHdMedia {
+                chat: message.chat.clone(),
+                message: message.id.clone(),
+            });
+        }
         if matches!(message.content, Content::Contact { .. }) {
             contact_buttons(ui, view, message, settled.unwrap_or(cap), actions);
         }
@@ -6966,7 +7021,10 @@ fn settled_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f32) ->
     let card = message.quoted.is_some()
         || match &message.content {
             Content::Text { preview, .. } => preview.is_some(),
-            Content::Document { .. } | Content::Audio { .. } | Content::Poll { .. } => true,
+            Content::Document { .. }
+            | Content::Audio { .. }
+            | Content::Poll { .. }
+            | Content::Event { .. } => true,
             Content::Interactive { card, .. } => card.is_some(),
             // Videos without a poster use the file-row layout, except the
             // round ones, which always draw as a circle.
@@ -8343,6 +8401,7 @@ pub(crate) fn list_menu(
         history_prefetch: app.account().settings.history_prefetch,
         connected: app.link.is_connected(),
         poll_voting: &app.poll_voting,
+        hd_media_ids: None,
         interactive_pending: &app.interactive_sending,
         // Nothing scrolls, highlights, or selects in a list row.
         anchor: None,
@@ -9926,6 +9985,18 @@ fn content(
                 view.connected,
                 view.poll_voting
                     .contains(&(message.chat.clone(), message.id.clone())),
+                actions,
+            );
+            None
+        }
+        Content::Event { .. } => {
+            super::events::card(
+                ui,
+                &palette,
+                view.locale,
+                message,
+                width,
+                view.connected,
                 actions,
             );
             None
@@ -16206,6 +16277,7 @@ END:VCARD"
             history_prefetch: false,
             connected,
             poll_voting: &app.poll_voting,
+            hd_media_ids: None,
             interactive_pending: &app.interactive_sending,
             anchor: None,
             open_menu: None,
@@ -17221,6 +17293,7 @@ mod reaction_tests {
             history_prefetch: false,
             connected: false,
             poll_voting: &app.poll_voting,
+            hd_media_ids: None,
             interactive_pending: &app.interactive_sending,
             anchor: None,
             open_menu,
@@ -17513,6 +17586,6 @@ fn view_once_button(app: &App, ui: &mut egui::Ui) -> egui::Response {
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .bidi_hover_text(crate::i18n::gettext(
             app.locale,
-            "The recipient can open this photo only once, on their phone.",
+            "Send as view once (photo, MP4 video, voice note, or text).",
         ))
 }
