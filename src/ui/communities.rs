@@ -5,6 +5,7 @@ use egui::{
 };
 
 use crate::app::App;
+use crate::bidi::{PainterExt as _, ResponseExt as _};
 use crate::i18n::{Locale, gettext, ngettext};
 use crate::model::{Action, Chat, CommunityInfo, CommunitySubgroup, Dialog};
 use crate::theme::{self, Icon, Palette};
@@ -148,6 +149,16 @@ pub fn paint_card_badge(
         pos2(pill.left() + PAD, pill.center().y - text.size().y / 2.0),
         palette.text,
     );
+    if text.is_elided() {
+        let id = ui.scope_id().with((
+            "community-badge",
+            pill.left().to_bits(),
+            pill.top().to_bits(),
+        ));
+        // Hovered where a mirrored row shows it.
+        ui.interact(super::mirror::place(ui, pill), id, Sense::hover())
+            .bidi_hover_text(name);
+    }
     width
 }
 
@@ -319,6 +330,10 @@ struct Entry<'a> {
 }
 
 fn entry_row(app: &mut App, ui: &mut egui::Ui, entry: Entry<'_>) -> (egui::Response, bool) {
+    super::mirror::row(ui, |ui| entry_row_ltr(app, ui, entry))
+}
+
+fn entry_row_ltr(app: &mut App, ui: &mut egui::Ui, entry: Entry<'_>) -> (egui::Response, bool) {
     let palette = app.palette;
     let (rect, _) = ui.allocate_exact_size(
         vec2(ui.available_width(), theme::ROW_HEIGHT),
@@ -386,7 +401,7 @@ fn entry_row(app: &mut App, ui: &mut egui::Ui, entry: Entry<'_>) -> (egui::Respo
         .unread
         .is_some_and(|(count, marked, _)| count > 0 || marked);
     let stamp_color = if unread { palette.accent } else { palette.dim };
-    let stamp = ui.painter().layout_no_wrap(
+    let stamp = ui.painter().bidi_layout_no_wrap(
         entry.stamp,
         theme::regular(row_layout::STAMP_SIZE),
         stamp_color,
@@ -505,6 +520,18 @@ fn community_rows(
     needle: &str,
     can_move_up: bool,
     can_move_down: bool,
+    stop_index: &mut u16,
+) {
+    super::mirror::row(ui, |ui| {
+        community_rows_ltr(app, ui, community, needle, stop_index)
+    })
+}
+
+fn community_rows_ltr(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    community: &CommunityInfo,
+    needle: &str,
     stop_index: &mut u16,
 ) {
     let palette = app.palette;
@@ -695,7 +722,7 @@ fn community_rows(
 
 fn last_message_preview(app: &App, last: &crate::model::LastMessage) -> String {
     let text = crate::markup::plain(&app.resolve_mention_tokens(&last.full_in(app.locale)), &[]);
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    super::chats::preview_words(app.locale, &text)
 }
 
 /// A subgroup's row: its chat's latest message when joined, its size and a
@@ -826,9 +853,17 @@ fn header(app: &mut App, ui: &mut egui::Ui, community: &CommunityInfo, subtitle:
             let room = super::pane::caption_header(ui, vec2(14.0, 8.0));
             ui.horizontal(|ui| {
                 ui.set_min_height(super::conversation::HEADER_ROW);
-                ui.add_space(room.left);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(room.right);
+                // The window's caption buttons keep their corners, so the
+                // room for them stays on its side when the row is mirrored.
+                let rtl = super::mirror::rtl(ui.ctx());
+                let (start, end) = if rtl {
+                    (room.right, room.left)
+                } else {
+                    (room.left, room.right)
+                };
+                ui.add_space(start);
+                ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
+                    ui.add_space(end);
                     close = theme::icon_button(
                         ui,
                         Icon::X,
@@ -839,7 +874,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, community: &CommunityInfo, subtitle:
                     )
                     .tab_stop(Stop::CommunityBack)
                     .clicked();
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.with_layout(super::mirror::from_start(ui, Align::Center), |ui| {
                         let picture = app.avatar(&community.id);
                         widgets::avatar(
                             ui,
@@ -855,7 +890,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, community: &CommunityInfo, subtitle:
                         // picture's edges, as the chat header's.
                         ui.allocate_ui_with_layout(
                             vec2(width, 40.0),
-                            Layout::top_down(Align::Min),
+                            super::mirror::down(ui),
                             |ui| {
                                 widgets::rich_text(
                                     ui,
@@ -863,7 +898,8 @@ fn header(app: &mut App, ui: &mut egui::Ui, community: &CommunityInfo, subtitle:
                                     theme::semibold(15.0),
                                     palette.text,
                                 );
-                                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                                let side = super::mirror::down(ui).horizontal_align();
+                                ui.with_layout(Layout::bottom_up(side), |ui| {
                                     widgets::rich_text(
                                         ui,
                                         subtitle,
@@ -895,6 +931,11 @@ fn header(app: &mut App, ui: &mut egui::Ui, community: &CommunityInfo, subtitle:
 
 /// Central-pane overview for the Communities tab when no chat is open.
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    // Mirrored, the overview reads from the right.
+    super::mirror::column(ui, |ui| overview(app, ui));
+}
+
+fn overview(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let locale = app.locale;
     let selected = app
@@ -1268,6 +1309,18 @@ fn unjoined_subgroup_row(
     can_manage: bool,
     overview_stop: &mut u16,
 ) {
+    super::mirror::row(ui, |ui| {
+        unjoined_subgroup_row_ltr(app, ui, community, sg, stop)
+    })
+}
+
+fn unjoined_subgroup_row_ltr(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    community: &CommunityInfo,
+    sg: &CommunitySubgroup,
+    stop: Stop,
+) {
     let palette = app.palette;
     let locale = app.locale;
     let joining = app.joining_subgroups.contains(&sg.id);
@@ -1296,18 +1349,23 @@ fn unjoined_subgroup_row(
         pos2(rect.center().x, rect.top()),
         pos2(rect.right() - row_layout::RIGHT_INSET, rect.bottom()),
     );
+    // Mirrored, the button sits, and answers, at the row's left, where the
+    // flip leaves it.
+    let rtl = super::mirror::rtl(ui.ctx());
     let mut child = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(button_area)
-            .layout(Layout::right_to_left(Align::Center)),
+            .max_rect(super::mirror::place(ui, button_area))
+            .layout(super::mirror::end_to_start(rtl, Align::Center)),
     );
     child.spacing_mut().item_spacing.x = 8.0;
-    let button = child
-        .add_enabled_ui(can_join, |ui| {
-            theme::pill_button(ui, &palette, label.as_ref(), can_join)
-        })
-        .inner
-        .tab_stop(join_stop);
+    let button = super::mirror::kept(ui, || {
+        child
+            .add_enabled_ui(can_join, |ui| {
+                theme::pill_button(ui, &palette, label.as_ref(), can_join)
+            })
+            .inner
+    })
+    .tab_stop(join_stop);
     theme::reveal_focus(&button);
     button.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, can_join, format!("{label} {}", sg.name))
@@ -1343,7 +1401,13 @@ fn unjoined_subgroup_row(
         text_right = remove_button.rect.left() - 8.0;
     }
     let left = rect.left() + row_layout::TEXT_LEFT;
-    let right = text_right;
+    // Where the leftmost button is, in the row's own unmirrored layout.
+    let right = super::mirror::place(
+        ui,
+        Rect::from_min_max(pos2(text_right + 8.0, rect.top()), pos2(rect.right(), rect.bottom())),
+    )
+    .left()
+        - 8.0;
     widgets::line(
         ui,
         &sg.name,
@@ -1399,7 +1463,7 @@ pub fn switcher_popup(
             picture.as_deref(),
         );
         ui.add_space(6.0);
-        ui.vertical(|ui| {
+        super::mirror::vertical(ui, |ui| {
             let name = widgets::line(
                 ui,
                 &community.name,
@@ -1512,7 +1576,7 @@ pub fn switcher_popup(
                         } else {
                             palette.dim
                         };
-                        let tag = ui.painter().layout_no_wrap(
+                        let tag = ui.painter().bidi_layout_no_wrap(
                             gettext(locale, "Join").into_owned(),
                             theme::medium(11.0),
                             tag_color,
@@ -1636,7 +1700,7 @@ pub fn info_section(
                     picture.as_deref(),
                 );
                 ui.add_space(6.0);
-                ui.vertical(|ui| {
+                super::mirror::vertical(ui, |ui| {
                     theme::text(ui, &community.name, theme::semibold(13.5), palette.text);
                     let groups = groups_count_label(locale, visible.len());
                     let meta = match community.participant_count {
@@ -5281,5 +5345,70 @@ mod tests {
             is_hidden_group: false,
         };
         assert_eq!(subgroup_title(&app, &sg), "[DEV] QC/BUG REPORT");
+    }
+
+    #[test]
+    fn truncated_card_badge_registers_a_hover_target_for_ltr_and_rtl() {
+        for (name, max_width, expect_hover) in [
+            (
+                "Koordinasi HMIF Institut Teknologi Bandung 2026",
+                96.0,
+                true,
+            ),
+            ("مجتمع مطوري التطبيقات العربية السريعة جداً", 96.0, true),
+            ("Short", 160.0, false),
+        ] {
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            let palette = Palette::dark();
+            let run = |pointer: Option<egui::Pos2>| {
+                let events = pointer
+                    .map(|pos| vec![egui::Event::PointerMoved(pos)])
+                    .unwrap_or_default();
+                let mut badge_width = 0.0;
+                let mut badge_id = None;
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(320.0, 120.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            badge_width = paint_card_badge(
+                                ui,
+                                &palette,
+                                name,
+                                palette.accent,
+                                max_width,
+                                280.0,
+                                40.0,
+                            );
+                            let pill_left = 280.0 - badge_width;
+                            let pill_top: f32 = 40.0 - 9.0;
+                            badge_id = Some(ui.scope_id().with((
+                                "community-badge",
+                                pill_left.to_bits(),
+                                pill_top.to_bits(),
+                            )));
+                        });
+                    },
+                );
+                output.textures_delta.clear();
+                (badge_width, badge_id.expect("badge id"))
+            };
+            let (badge_width, _) = run(None);
+            let center = pos2(280.0 - badge_width / 2.0, 40.0);
+            let (_, badge_id) = run(Some(center));
+            let response = ctx.read_response(badge_id);
+            assert_eq!(
+                response.as_ref().is_some_and(egui::Response::hovered),
+                expect_hover,
+                "unexpected hover registration for {name:?}"
+            );
+        }
     }
 }
