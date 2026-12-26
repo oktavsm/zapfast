@@ -30350,8 +30350,9 @@ mod tests {
             (id, ctx.read_response(id).unwrap().rect.center())
         };
         // Row 0 sends files, row 1 takes a photo, row 2 documents, row 3
-        // sends a location, row 4 sends a contact, row 5 creates a poll.
-        for row in [0.0, 1.0, 2.0, 3.0, 4.0, 5.0] {
+        // sends a location, row 4 sends a contact, row 5 creates a poll,
+        // row 6 creates an event, row 7 schedules a message.
+        for row in [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0] {
             let mut app = app();
             app.settings.show_shortcut_hints = false;
             let chat = app.open_chat.clone().unwrap();
@@ -30371,7 +30372,7 @@ mod tests {
             );
             let item = egui::pos2(
                 menu.center().x,
-                menu.top() + menu.height() * (1.0 + 2.0 * row) / 12.0,
+                menu.top() + menu.height() * (1.0 + 2.0 * row) / 16.0,
             );
             click(&mut app, &ctx, item);
             assert!(
@@ -30402,9 +30403,18 @@ mod tests {
             } else if row == 4.0 {
                 assert_eq!(picked, None);
                 assert_eq!(app.dialog, Some(crate::model::Dialog::SendContact(chat)));
-            } else {
+            } else if row == 5.0 {
                 assert_eq!(picked, None);
                 assert_eq!(app.dialog, Some(crate::model::Dialog::CreatePoll(chat)));
+            } else if row == 6.0 {
+                assert_eq!(picked, None);
+                assert_eq!(app.dialog, Some(crate::model::Dialog::CreateEvent(chat)));
+            } else {
+                assert_eq!(picked, None);
+                assert_eq!(
+                    app.dialog,
+                    Some(crate::model::Dialog::ScheduleMessage(chat))
+                );
             }
         }
     }
@@ -30612,7 +30622,7 @@ mod tests {
             }
             // The same on macOS: the rail carries Settings there too, beside
             // the app menu.
-            let expected = vec![
+            let mut expected = vec![
                 Stop::Composer,
                 Stop::Send,
                 Stop::Attach,
@@ -30638,6 +30648,9 @@ mod tests {
                 Stop::Groups,
                 Stop::Channels,
             ];
+            if ready {
+                expected.insert(1, Stop::ViewOnce);
+            }
             assert_eq!(
                 crate::ui::focus::stops(&ctx)
                     .iter()

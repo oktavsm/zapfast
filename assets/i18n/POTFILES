@@ -31,10 +31,13 @@ src/backend/worker.rs
 src/backend/worker/calls.rs
 src/backend/worker/chat_export.rs
 src/backend/worker/device_store.rs
+src/backend/worker/events.rs
 src/backend/worker/group_invites.rs
 src/backend/worker/interactive/replies.rs
+src/backend/worker/native.rs
 src/backend/worker/new_group.rs
 src/backend/worker/polls.rs
+src/backend/worker/scheduled.rs
 src/backend/worker/statuses.rs
 src/backend/worker/stickers.rs
 src/opener.rs
@@ -53,5 +56,7 @@ src/ui/attachment_preview.rs
 src/ui/blocking.rs
 src/ui/chat_export.rs
 src/ui/communities.rs
+src/ui/events.rs
+src/ui/scheduled.rs
 src/ui/voice_bar.rs
 src/ui/viewfinder.rs
