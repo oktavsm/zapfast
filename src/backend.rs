@@ -23,6 +23,7 @@ pub(crate) mod sticker_import;
 mod sticker_maker;
 pub(crate) mod sticker_store;
 mod worker;
+pub(crate) use worker::whatsapp_video_mime;
 pub use worker::{PINNED_CHATS, PLUS_PINNED_CHATS, host_owned_presence};
 
 /// Result of a deletion request, without protocol errors crossing the bridge.
@@ -574,7 +575,8 @@ pub enum Command {
         /// Sends every file as a document with its original bytes, instead
         /// of turning pictures, videos and audio into media messages.
         documents: bool,
-        /// Sends the one supported photo or MP4 video as a WhatsApp view-once message.
+        /// Sends the one supported photo or video as a WhatsApp view-once
+        /// message.
         view_once: bool,
         /// Keeps photo at full resolution (HD) instead of compressing to standard size.
         #[allow(dead_code)]
@@ -878,6 +880,13 @@ pub enum Command {
         generation: u64,
         names: Vec<(String, String)>,
         failed: bool,
+    },
+    /// Internal: Muse's name from its A/B prop, for its chat while unnamed;
+    /// `None` when the prop did not come, to be asked again.
+    MuseName {
+        generation: u64,
+        id: String,
+        name: Option<String>,
     },
     /// Internal: the one-time replay of the phone's stars, for those made
     /// before ZapFast followed them, finished.
@@ -1209,6 +1218,14 @@ pub enum Command {
         full_name: String,
         first_name: Option<String>,
         to_phone: bool,
+    },
+    /// Deletes a contact here and on the phone.
+    RemoveContact(String),
+    /// Internal contact-deletion result.
+    ContactDeleted {
+        generation: u64,
+        id: String,
+        error: Option<String>,
     },
     /// Internal contact-save result.
     ContactSaved {
@@ -2085,6 +2102,8 @@ pub enum Event {
     ChatCleared {
         chat: ChatId,
         through: i64,
+        delete_starred: bool,
+        kept_starred: bool,
     },
     /// GIF search results or failure.
     Gifs {
@@ -2328,11 +2347,9 @@ pub enum Event {
     Info(String),
     /// A decoded image ready to be written to the clipboard on the interface thread.
     ClipboardImage(Result<crate::model::DecodedImage, String>),
-    /// A newer release than this build exists.
-    UpdateAvailable {
-        version: String,
-        url: String,
-    },
+    /// A check for a newer release than this build ended: the release if
+    /// there is one, or why GitHub could not be asked.
+    UpdateChecked(Result<Option<crate::updates::Release>, String>),
     UpdateSupport(Result<crate::updates::Installation, String>),
     UpdateProgress {
         received: u64,
@@ -2348,6 +2365,12 @@ pub enum Event {
         unsent: Unsent,
         reason: Refusal,
     },
+    /// Unlinking was refused: the archive cannot be read, so it could not be
+    /// cleared either.
+    UnlinkRefused,
+    /// Sent before `LinkStatus::LoggedOut`: whether the chats of the number
+    /// that was unlinked are still in the archive, which could not be cleared.
+    ChatsKept(bool),
     /// An edit was not sent. It returns the new text in wire form, so the
     /// reader does not type it again; [`Event::Error`] says why.
     EditRefused {
@@ -2480,7 +2503,7 @@ pub enum Refusal {
     /// message is quoted from its row, without one). Sending anyway
     /// would deliver the reply without its quote.
     QuoteUnavailable,
-    /// View-once sends must be one photo, not a document or batch.
+    /// View-once sends must be one photo or video, not a document or batch.
     UnsupportedViewOnce,
 }
 

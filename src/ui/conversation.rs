@@ -1595,7 +1595,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 .inner_margin(Margin {
                     left: 8,
                     right: 8,
-                    top: 0,
+                    top: COMPOSER_TOP,
                     bottom: 8,
                 }),
         )
@@ -2377,6 +2377,11 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
         .data_mut(|data| data.insert_temp(super::composer_rect_id(), shown.response.rect));
 }
 
+/// Room above the composer and the strips over it. Their lit edge is a point
+/// higher than they are, and the panel would cut it off (and with it the round
+/// of the corners), more so where a point is not a whole number of pixels.
+const COMPOSER_TOP: i8 = 2;
+
 /// Corner radius of the composer's rounded field.
 const COMPOSER_RADIUS: u8 = 24;
 /// Padding around the text of a one-line composer row. The row, and the send
@@ -2777,6 +2782,58 @@ fn edit_strip(app: &mut App, ui: &mut egui::Ui) {
     strip_gap(ui);
 }
 
+/// Side of the picture beside a quoted photo, video, GIF or sticker: as tall
+/// as the two lines it stands next to.
+const REPLY_PICTURE: f32 = 34.0;
+
+/// Whether a quote of `message` has a picture to show: a photo, a video, a
+/// GIF or a sticker that arrived with one or was downloaded.
+fn has_reply_picture(message: &Message) -> bool {
+    match &message.content {
+        Content::Image { media, .. }
+        | Content::Video { media, .. }
+        | Content::Sticker { media, .. } => message.thumbnail.is_some() || media.path.is_some(),
+        _ => false,
+    }
+}
+
+/// Paints what a quote of `message` shows in `rect`: a sticker whole, anything
+/// else cropped to fill it. Always still, as a quote is not the message.
+fn paint_reply_picture(ui: &egui::Ui, palette: &Palette, message: &Message, rect: Rect) {
+    let radius = 5.0;
+    let (media, sticker, icon) = match &message.content {
+        Content::Sticker { media, .. } => (media, true, Icon::Sticker),
+        Content::Video { media, .. } => (media, false, Icon::Video),
+        Content::Image { media, .. } => (media, false, Icon::Image),
+        _ => return,
+    };
+    if !sticker {
+        ui.painter().rect_filled(rect, radius, palette.surface);
+        if let Some(bytes) = &message.thumbnail {
+            let uri = thumbnail_uri(ui.ctx(), &message.chat, &message.id, bytes);
+            paint_cover(ui, uri, rect, radius);
+            return;
+        }
+    }
+    let Some(path) = &media.path else { return };
+    match animation::frame(ui, path, rect, false) {
+        animation::Frame::Ready(texture) => {
+            let size = texture.resolution_vec2();
+            let (rect, uv, radius) = if sticker {
+                let whole = Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0));
+                (fit_within(size, rect), whole, 0.0)
+            } else {
+                (rect, wallpaper::cover_uv(size, rect.size()), radius)
+            };
+            paint_texture(ui, rect, texture.id(), uv, radius);
+        }
+        animation::Frame::Unavailable => {
+            theme::paint_icon(ui, icon, rect, 18.0, palette.secondary);
+        }
+        _ => {}
+    }
+}
+
 fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
     let palette = app.palette;
     let who = if quoted.from_me {
@@ -2784,26 +2841,63 @@ fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
     } else {
         app.display_name_or(&quoted.sender, quoted.sender_name.as_deref())
     };
+    let heading = crate::i18n::gettext(app.locale, "Replying to {who}").replace("{who}", &who);
     let summary = markup::plain(&quoted.summary_in(app.locale), &app.mention_list(quoted));
     let rtl = app.locale.rtl();
     let strip = widgets::raised(ui, &palette, strip_frame(&palette), |ui| {
-        ui.set_width(ui.available_width().max(0.0));
-        super::mirror::horizontal(ui, rtl, |ui| {
-            let (bar, _) = ui.allocate_exact_size(vec2(3.0, 34.0), Sense::hover());
-            ui.painter().rect_filled(bar, 2.0, palette.accent);
-            let width = (ui.available_width() - 40.0).max(0.0);
-            let align = if rtl { Align::Max } else { Align::Min };
-            ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(align), |ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                widgets::rich_text(
-                    ui,
-                    &crate::i18n::gettext(app.locale, "Replying to {who}").replace("{who}", &who),
-                    theme::semibold(12.5),
-                    palette.accent,
-                );
-                widgets::rich_text(ui, &summary, theme::regular(12.5), palette.secondary);
-            });
-            ui.with_layout(super::mirror::end_to_start(rtl, Align::Center), |ui| {
+        let (row, _) = ui.allocate_exact_size(
+            vec2(ui.available_width().max(0.0), REPLY_PICTURE),
+            Sense::hover(),
+        );
+        // Placed from the reading start, so every part shares one centre line.
+        let place = |from: f32, width: f32, height: f32| {
+            let x = if rtl {
+                row.right() - from - width
+            } else {
+                row.left() + from
+            };
+            Rect::from_center_size(pos2(x + width / 2.0, row.center().y), vec2(width, height))
+        };
+        ui.painter()
+            .rect_filled(place(0.0, 3.0, row.height()), 2.0, palette.accent);
+        let button = place(row.width() - row.height(), row.height(), row.height());
+        let mut end = row.width() - row.height() - 6.0;
+        if has_reply_picture(quoted) {
+            end -= REPLY_PICTURE;
+            let picture = place(end, REPLY_PICTURE, REPLY_PICTURE);
+            paint_reply_picture(ui, &palette, quoted, picture);
+            #[cfg(test)]
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(reply_strip_id().with("picture"), picture));
+            end -= 8.0;
+        }
+        let start = 3.0 + ui.spacing().item_spacing.x;
+        let width = (end - start).max(1.0);
+        let lines = [
+            (heading, theme::semibold(12.5), palette.accent),
+            (summary, theme::regular(12.5), palette.secondary),
+        ]
+        .map(|(text, font, colour)| (widgets::line(ui, &text, font, colour, width, 1), colour));
+        let height: f32 = lines.iter().map(|(line, _)| line.size().y).sum::<f32>() + 1.0;
+        let text = place(start, width, height);
+        let mut y = text.top();
+        for (line, colour) in &lines {
+            let x = if rtl {
+                text.right() - line.size().x
+            } else {
+                text.left()
+            };
+            line.paint(ui, pos2(x, y), *colour);
+            y += line.size().y + 1.0;
+        }
+        #[cfg(test)]
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(reply_strip_id().with("text"), text));
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(button)
+                .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+            |ui| {
                 if theme::icon_button(
                     ui,
                     Icon::X,
@@ -2816,8 +2910,8 @@ fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
                 {
                     app.actions.push(Action::CancelReply);
                 }
-            });
-        });
+            },
+        );
     });
     ui.ctx()
         .data_mut(|data| data.insert_temp(reply_strip_id(), strip.response.rect));
@@ -2964,11 +3058,17 @@ struct View<'a> {
     names_or: &'a dyn Fn(&str, Option<&str>) -> String,
     /// Resolves mention names without replacing our name with "You".
     mention_names: &'a dyn Fn(&str) -> String,
+    /// The message a quote names, while this chat has it loaded: its picture
+    /// goes on the quote. A quote from another chat shows none.
+    quoted: &'a dyn Fn(&crate::model::Quoted) -> Option<&'a Message>,
     avatars: &'a HashMap<String, Option<PathBuf>>,
     contacts: &'a HashMap<String, crate::model::Contact>,
     now: i64,
     /// Animate media only while this window is active.
     animate: bool,
+    /// Play a GIF or sticker under the pointer, in an inactive window too: the
+    /// pointer reaches it there as well (#1352).
+    hover_plays: bool,
     /// The motion photo of this chat whose clip plays.
     motion_playing: Option<&'a str>,
     player: &'a crate::audio::Player,
@@ -3134,15 +3234,20 @@ fn estimated_height(message: &Message, width: f32, new_day: bool, notices: usize
             file_name, caption, ..
         } => {
             // A long name takes a second line before it is cut.
-            let per_row = (attachment_name_width(bubble) / 7.5).max(1.0);
+            let per_row = (card_title_width(bubble, CARD_PICTURE) / 8.0).max(1.0);
             let name_rows = (file_name.chars().count() as f32 / per_row)
                 .ceil()
-                .clamp(1.0, ATTACHMENT_NAME_ROWS as f32);
-            70.0 + (name_rows - 1.0) * 19.0 + caption_rows(caption)
+                .clamp(1.0, CARD_TITLE_ROWS as f32);
+            CARD_PICTURE.max(name_rows * 19.0 + 18.0) + CARD_BUTTON + caption_rows(caption)
         }
         Content::Sticker { .. } => 140.0,
         Content::Audio { .. } => 60.0,
-        Content::Contact { .. } => CONTACT_PHOTO + CONTACT_BUTTON,
+        Content::Contact { .. } => CARD_PICTURE + CARD_BUTTON,
+        Content::StickerPack { caption, .. } | Content::GroupInvitation { caption, .. } => {
+            CARD_PICTURE + CARD_BUTTON + caption_rows(caption)
+        }
+        Content::Location { .. } | Content::LiveLocation { .. } => CARD_MAP + CARD_BUTTON,
+        Content::Poll { options, .. } => 60.0 + options.len() as f32 * 52.0 + CARD_BUTTON,
         Content::DisappearingTimer { .. } => 0.0,
         _ => 40.0,
     };
@@ -3414,6 +3519,12 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     }
     let names_or = |id: &str, hint: Option<&str>| app.display_name_or(id, hint);
     let mention_names = |id: &str| app.mention_name(id);
+    let loaded = &conversation.messages;
+    let quoted = |quoted: &crate::model::Quoted| {
+        loaded
+            .iter()
+            .find(|message| quoted.chat.is_none() && message.id == quoted.id)
+    };
     let keyboard_navigation = std::cell::Cell::new(false);
     // The list's name says whose messages it holds. Built only while a screen
     // reader is attached, like the rows' labels, once the list's node exists.
@@ -3461,10 +3572,12 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         keyboard_navigation: &keyboard_navigation,
         names_or: &names_or,
         mention_names: &mention_names,
+        quoted: &quoted,
         avatars: &avatars,
         contacts: &app.contacts,
         now: crate::util::now(),
         animate: app.window_focused,
+        hover_plays: true,
         motion_playing: app
             .motion_playing
             .as_ref()
@@ -5110,14 +5223,18 @@ fn asks_phone_at_top(
 }
 
 /// Whether the top of the transcript may offer the reader a link to ask the
-/// phone: with Fetch older history off nothing asks on its own, and an empty
-/// or short chat has nothing to scroll (#842).
+/// phone: with Fetch older history off, or once the phone brought nothing,
+/// nothing asks on its own, and an empty or short chat has nothing to scroll
+/// (#842).
 fn phone_history_link_wanted(
     history_prefetch: bool,
     connected: bool,
     conversation: &Conversation,
 ) -> bool {
-    !history_prefetch && connected && !conversation.fetching_phone && !conversation.phone_exhausted
+    (!history_prefetch || conversation.phone_quiet)
+        && connected
+        && !conversation.fetching_phone
+        && !conversation.phone_exhausted
 }
 
 /// Whether the link is drawn this frame: wanted, and not waiting out the
@@ -5131,8 +5248,8 @@ fn phone_history_link_offered(
         && !conversation.phone_waiting()
 }
 
-/// Without Fetch older history, an empty or short chat does not ask the phone
-/// on its own and cannot be scrolled to the top, so the reader asks here.
+/// An empty or short chat that does not ask the phone on its own cannot be
+/// scrolled to the top, so the reader asks here.
 fn phone_history_link(
     ui: &mut egui::Ui,
     view: &View<'_>,
@@ -5885,7 +6002,7 @@ pub(super) fn selected_text(app: &App) -> Option<String> {
                     name: mention_names(&mention.id),
                 })
                 .collect();
-            let body = markup::plain(text, &mentions);
+            let body = markup::source(text, &mentions);
             let mut row = message_copy_row(message, body, Vec::new(), &names_or, &mention_names);
             // Content without a transcript marker still needs a useful label.
             if row.body.is_empty() && row.marker.is_none() {
@@ -5984,6 +6101,7 @@ fn message_copy_row(
     crate::transcript::Row {
         header: format!("[{}] {}: ", crate::util::copy_stamp(message.timestamp), who),
         body,
+        source: None,
         placements,
         marker,
         reactions,
@@ -6335,12 +6453,19 @@ fn bubble_margin(palette: &Palette, message: &Message, over_picture: bool) -> Ma
 }
 
 /// Whether a bubble's contents begin with a box of their own: a quote, a
-/// link's card, a file's row, or a contact's photo.
+/// link's card, or the picture at the head of a card.
 fn opens_with_box(message: &Message) -> bool {
     message.quoted.is_some()
         || match &message.content {
             Content::Text { preview, .. } => preview.is_some(),
-            Content::Document { .. } | Content::Contact { .. } => true,
+            Content::Document { .. }
+            | Content::Contact { .. }
+            | Content::Location { .. }
+            | Content::LiveLocation { .. }
+            | Content::StickerPack { .. }
+            | Content::GroupInvitation { .. }
+            | Content::PhoneOnly { .. }
+            | Content::Unsupported { .. } => true,
             Content::Interactive {
                 card: Some(card), ..
             } => card.document.is_some(),
@@ -6417,7 +6542,10 @@ fn bubble_frame(
     // A box at the very top (a quote, a link's card, a file) sits as far
     // from the bubble's top as from its side, so the two read as one even
     // frame; the bubble's text margin above a line of words would crowd it.
-    if !(show_sender && view.chat.is_group()) && !message.forwarded && opens_with_box(message) {
+    if !(show_sender && view.chat.is_group())
+        && !message.forwarded
+        && (album.is_some() || opens_with_box(message))
+    {
         margin.top = margin.left;
     }
     let inner = Frame::new().inner_margin(margin).show(ui, |ui| {
@@ -6543,18 +6671,15 @@ fn bubble_frame(
         };
         if over_picture && let Some(picture) = slot {
             footer_over_picture(ui, view, message, picture, starred, pinned, actions);
+        } else if album.is_some_and(album_time_over_picture)
+            && let Some((picture, _)) = tiles.last()
+        {
+            // One that was not sent already says so, with its time.
+            if !not_sent(last) {
+                footer_over_picture(ui, view, last, *picture, starred, pinned, actions);
+            }
         } else {
             footer(ui, view, last, slot, starred, pinned, actions);
-        }
-        if matches!(message.content, Content::Poll { .. }) {
-            super::polls::results_button(
-                ui,
-                &palette,
-                view.locale,
-                message,
-                settled.unwrap_or(cap),
-                actions,
-            );
         }
         if matches!(
             message.content,
@@ -6575,8 +6700,12 @@ fn bubble_frame(
                 message: message.id.clone(),
             });
         }
-        if matches!(message.content, Content::Contact { .. }) {
-            contact_buttons(ui, view, message, settled.unwrap_or(cap), actions);
+        let buttons = match album {
+            Some(messages) => album_buttons(view, messages),
+            None => card_buttons(ui, view, message),
+        };
+        if !buttons.is_empty() {
+            card_foot(ui, view, message, buttons, settled.unwrap_or(cap), actions);
         }
         if let Content::Interactive {
             card: Some(card), ..
@@ -6733,6 +6862,24 @@ fn bubble_frame(
     let keyboard_clicked =
         bubble.clicked() && bubble.has_focus() && !ui.input(|input| input.pointer.any_click());
     let popup_id = bubble_id.with("popup");
+    // Text selected from this press on is this message's (#1462).
+    if let Some(pointer) = ui.input(|input| {
+        input
+            .pointer
+            .button_pressed(egui::PointerButton::Primary)
+            .then(|| input.pointer.interact_pos())
+            .flatten()
+    }) && inner.response.rect.contains(pointer)
+        && viewport.contains(pointer)
+        && ui
+            .ctx()
+            .layer_id_at(pointer)
+            .is_none_or(|layer| layer == bubble.layer_id)
+    {
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(crate::transcript::pressed_message_id(), popup_id);
+        });
+    }
     let was_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     // A menu opened without the pointer stays beside its message for as
     // long as it is open, not only in the frame that opened it: the
@@ -6815,21 +6962,31 @@ fn bubble_frame(
     ui.ctx()
         .data_mut(|data| data.insert_temp(keys_menu_id(popup_id), keys_menu));
     if right_clicked {
-        let link = ui.ctx().data_mut(|data| {
-            let url = data.get_temp::<String>(right_clicked_link_id());
-            data.remove::<String>(right_clicked_link_id());
-            url
-        });
         ui.ctx().data_mut(|data| {
-            if let Some(url) = link {
-                data.insert_temp(context_link_id(popup_id), url);
-            } else {
-                data.remove::<String>(context_link_id(popup_id));
+            let link = data.get_temp::<String>(right_clicked_link_id());
+            data.remove::<String>(right_clicked_link_id());
+            // Words selected in another message are not this one's.
+            let selected = data
+                .get_temp::<crate::transcript::SelectedText>(crate::transcript::selected_text_id())
+                .filter(|selected| selected.message == popup_id)
+                .map(|selected| selected.text);
+            data.remove::<crate::transcript::SelectedText>(crate::transcript::selected_text_id());
+            for (text, to) in [
+                (link, context_link_id(popup_id)),
+                (selected, context_selection_id(popup_id)),
+            ] {
+                if let Some(text) = text {
+                    data.insert_temp(to, text);
+                } else {
+                    data.remove::<String>(to);
+                }
             }
         });
     } else if force_menu || keyboard_clicked {
-        ui.ctx()
-            .data_mut(|data| data.remove::<String>(context_link_id(popup_id)));
+        ui.ctx().data_mut(|data| {
+            data.remove::<String>(context_link_id(popup_id));
+            data.remove::<String>(context_selection_id(popup_id));
+        });
     }
     let width = if keys_menu {
         let labels: Vec<String> = inner_entries(view, menu_target)
@@ -6969,14 +7126,18 @@ fn bubble_frame(
 /// Minimum shared width for cards inside message bubbles.
 const CARD_WIDTH: f32 = 320.0;
 const CAROUSEL_CARD_WIDTH: f32 = 280.0;
-/// A shared contact's card: the photo, the name and the buttons under them.
-const CONTACT_CARD_WIDTH: f32 = 280.0;
-/// The photo on a shared contact's card.
-const CONTACT_PHOTO: f32 = 48.0;
-/// Height of a row of buttons across the foot of a shared contact's card.
-const CONTACT_BUTTON: f32 = 42.0;
-/// Location cards: a map preview across the top, then the details.
-const LOCATION_CARD_WIDTH: f32 = 300.0;
+/// A card for a contact, a location or a sticker pack: a picture with the
+/// title and details beside it, and the buttons under them.
+const SMALL_CARD_WIDTH: f32 = 280.0;
+/// The round picture on a card.
+const CARD_PICTURE: f32 = 48.0;
+/// The map on a location's card. Phones send it about 100 pixels wide, so a
+/// larger one only shows it blurred.
+const CARD_MAP: f32 = 72.0;
+/// Between a card's picture and the words beside it.
+const CARD_GAP: f32 = 12.0;
+/// Height of a row of buttons across the foot of a card.
+const CARD_BUTTON: f32 = 42.0;
 const CAROUSEL_GAP: f32 = 8.0;
 
 /// Returns the shared card width, bounded by [`CARD_WIDTH`] and `cap`. A
@@ -6987,17 +7148,17 @@ fn settled_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f32) ->
     {
         return Some(reply_card_width(ui, view, quoted, media, cap));
     }
-    if matches!(message.content, Content::GroupInvitation { .. }) {
-        return Some(CARD_WIDTH.min(cap));
-    }
-    if matches!(message.content, Content::Contact { .. }) {
-        return Some(CONTACT_CARD_WIDTH.min(cap));
-    }
     if matches!(
         message.content,
-        Content::Location { .. } | Content::LiveLocation { .. }
+        Content::Contact { .. }
+            | Content::Location { .. }
+            | Content::LiveLocation { .. }
+            | Content::StickerPack { .. }
+            | Content::GroupInvitation { .. }
+            | Content::PhoneOnly { .. }
+            | Content::Unsupported { .. }
     ) {
-        return Some(LOCATION_CARD_WIDTH.min(cap));
+        return Some(SMALL_CARD_WIDTH.min(cap));
     }
     if let Content::Interactive {
         card: Some(card), ..
@@ -7128,7 +7289,8 @@ fn reply_card_width(
             .x
     };
     let text = line(&who, theme::semibold(12.5)).max(line(&summary, theme::regular(12.5)));
-    let natural = text + QUOTE_BAR + 17.0 + 2.0 * REPLY_CARD_PAD;
+    let picture = quoted_picture(view, quoted).map_or(0.0, |_| QUOTE_PICTURE_ROOM);
+    let natural = text + picture + QUOTE_BAR + 17.0 + 2.0 * REPLY_CARD_PAD;
     natural
         .max(media.min(cap))
         .min(CARD_WIDTH.min(cap))
@@ -7241,6 +7403,17 @@ fn quoted_sender_name(view: &View<'_>, quoted: &crate::model::Quoted, you: &str)
     }
 }
 
+/// The space around the picture at the end of a quote.
+const QUOTE_PICTURE_PAD: f32 = 4.0;
+/// What the picture takes from the quote's text, which already keeps 10 points
+/// from the end.
+const QUOTE_PICTURE_ROOM: f32 = REPLY_PICTURE + QUOTE_PICTURE_PAD + 8.0 - 10.0;
+
+/// The quoted message, when it has a picture for its quote.
+fn quoted_picture<'a>(view: &View<'a>, quoted: &crate::model::Quoted) -> Option<&'a Message> {
+    (view.quoted)(quoted).filter(|message| has_reply_picture(message))
+}
+
 fn quote_block(
     ui: &mut egui::Ui,
     view: &View<'_>,
@@ -7275,6 +7448,7 @@ fn quote_block(
             3.0,
         )
     });
+    let picture = quoted_picture(view, quoted);
     let response = Frame::new()
         .fill(colours.fill)
         .corner_radius(CornerRadius::same(QUOTE_RADIUS))
@@ -7294,8 +7468,13 @@ fn quote_block(
                 |ui| {
                     ui.set_width(inner_width);
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    widgets::rich_text(ui, &who, theme::semibold(12.5), colours.name);
-                    widgets::rich_text(ui, &summary, theme::regular(12.5), colours.text);
+                    ui.scope(|ui| {
+                        if picture.is_some() {
+                            ui.set_max_width((inner_width - QUOTE_PICTURE_ROOM).max(0.0));
+                        }
+                        widgets::rich_text(ui, &who, theme::semibold(12.5), colours.name);
+                        widgets::rich_text(ui, &summary, theme::regular(12.5), colours.text);
+                    });
                 },
             );
         })
@@ -7312,6 +7491,25 @@ fn quote_block(
         },
         colours.bar,
     );
+    if let Some(quoted) = picture {
+        let rect = Rect::from_center_size(
+            pos2(
+                response.rect.right() - QUOTE_PICTURE_PAD - REPLY_PICTURE / 2.0,
+                response.rect.center().y,
+            ),
+            Vec2::splat(REPLY_PICTURE),
+        );
+        if ui.is_rect_visible(rect) {
+            paint_reply_picture(ui, &palette, quoted, rect);
+        }
+        #[cfg(test)]
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(
+                bubble_id(&view.chat.id, &message.id).with("quote-picture"),
+                rect,
+            );
+        });
+    }
     ui.ctx().data_mut(|data| {
         data.insert_temp(
             bubble_id(&view.chat.id, &message.id).with("quote"),
@@ -8296,8 +8494,14 @@ pub(crate) fn menu_width(
         &[crate::i18n::gettext(locale, "Pin message").as_ref()],
         true,
     ) + 24.0;
+    let late_edit = widgets::menu_off_width(
+        ui,
+        &crate::i18n::gettext(locale, "Edit"),
+        &crate::i18n::gettext(locale, "Too late"),
+    );
     widgets::menu_width(ui, &refs, true)
         .max(pin_submenu)
+        .max(late_edit)
         .max(quick * 36.0 + 12.0)
 }
 
@@ -8412,11 +8616,13 @@ pub(crate) fn list_menu(
         keyboard_navigation: &keyboard_navigation,
         names_or: &names_or,
         mention_names: &mention_names,
+        quoted: &|_| None,
         avatars: &avatars,
         contacts: &app.contacts,
         now: crate::util::now(),
         // A row drawn outside the conversation holds still.
         animate: false,
+        hover_plays: false,
         player: &app.player,
         voice_speed: app.voice_speed_in(Some(&chat.id)),
         video: &app.video,
@@ -8861,12 +9067,20 @@ fn context_menu(
         )
     {
         let mentions = mentions_of(view, message);
-        actions.push(Action::CopyText(markup::plain(&text, &mentions)));
+        let shown = markup::plain(&text, &mentions);
+        // Words selected in this message before the right-click are what the
+        // reader means to copy (#1462).
+        let selected = ui
+            .ctx()
+            .data(|data| data.get_temp::<String>(context_selection_id(ui.layer_id().id)))
+            .filter(|selected| shown.contains(selected.as_str()) && *selected != shown);
+        actions.push(Action::CopyText(
+            selected.unwrap_or_else(|| markup::source(&text, &mentions)),
+        ));
     }
     let age = view.now - message.timestamp;
-    let can_edit = message.from_me
-        && matches!(message.content, Content::Text { .. })
-        && age <= crate::app::EDIT_WINDOW.as_secs() as i64;
+    let editable = message.from_me && message.content.editable_text().is_some();
+    let can_edit = editable && age <= crate::app::EDIT_WINDOW.as_secs() as i64;
     let can_revoke = revoke_blocker(message, view.now, view.chat.can_manage_group()).is_none();
     if can_edit
         && widgets::menu_item(
@@ -8883,6 +9097,15 @@ fn context_menu(
             });
         }
         actions.push(Action::Edit(message.id.clone()));
+    }
+    if editable && !can_edit {
+        widgets::menu_item_off(
+            ui,
+            &palette,
+            Icon::Pencil,
+            &crate::i18n::gettext(view.locale, "Edit"),
+            &crate::i18n::gettext(view.locale, "Too late"),
+        );
     }
     if can_revoke
         && widgets::menu_item(
@@ -9167,6 +9390,11 @@ fn context_link_id(popup: egui::Id) -> egui::Id {
     popup.with("context-link")
 }
 
+/// The words that were selected when this menu's right-click came.
+fn context_selection_id(popup: egui::Id) -> egui::Id {
+    popup.with("context-selection")
+}
+
 /// Where the bubble currently being drawn records a right-clicked link.
 /// Cleared before each bubble draws its contents so nested bodies (album
 /// member captions, carousel cards) report to their enclosing bubble.
@@ -9342,7 +9570,7 @@ pub(crate) fn copy_key_action(
 ) -> Option<Action> {
     if let Some(text) = copyable_text(&message.content) {
         let mentions = mentions_named(message, mention_names);
-        return Some(Action::CopyText(markup::plain(&text, &mentions)));
+        return Some(Action::CopyText(markup::source(&text, &mentions)));
     }
     match &message.content {
         Content::Image { media, .. } => media.path.clone().map(Action::CopyImage),
@@ -9830,16 +10058,12 @@ fn content(
                 message,
                 &message.id,
                 &title,
-                detail,
-                None,
-                (*latitude, *longitude),
-                actions,
+                detail.iter().map(String::as_str).collect(),
+                width,
             );
             None
         }
         Content::LiveLocation {
-            latitude,
-            longitude,
             accuracy_m,
             speed_mps,
             sequence,
@@ -9861,31 +10085,34 @@ fn content(
             } else {
                 crate::i18n::gettext(view.locale, "Live location")
             };
-            let detail = (!over).then(|| {
+            let mut details = Vec::new();
+            if !over {
                 // An absolute time stays true without repainting.
                 let at = if *updated > 0 {
                     *updated
                 } else {
                     message.timestamp
                 };
-                let mut meta = vec![
+                details.push(
                     crate::i18n::gettext(view.locale, "Updated {time}")
                         .replace("{time}", &crate::util::clock(at)),
-                ];
+                );
+                let mut meta = Vec::new();
                 if let Some(speed) = speed_mps.filter(|speed| *speed >= 0.5) {
                     meta.push(format!("{:.0} km/h", speed * 3.6));
                 }
                 if let Some(accuracy) = accuracy_m {
                     meta.push(format!("±{accuracy} m"));
                 }
-                meta.join(" · ")
-            });
+                if !meta.is_empty() {
+                    details.push(meta.join(" · "));
+                }
+            }
             // The phone holds the positions that follow this one: WhatsApp
             // keeps live locations off linked devices, so say where the rest
             // of the share is instead of letting the pin look live.
             let note = (!over && *newer_on_phone).then(|| {
                 crate::i18n::gettext(view.locale, "Open WhatsApp on your phone to follow it.")
-                    .into_owned()
             });
             // Each position gets its own preview, as a later one replaces the first.
             let key = format!("{}-{sequence}-{updated}", message.id);
@@ -9895,30 +10122,31 @@ fn content(
                 message,
                 &key,
                 &title,
-                detail,
-                note,
-                (*latitude, *longitude),
-                actions,
+                details.iter().map(String::as_str).collect(),
+                width,
             );
+            if let Some(note) = note {
+                ui.add_space(4.0);
+                let font = theme::regular(13.0);
+                let note = widgets::line(ui, &note, font, palette.secondary, width, 3);
+                let (rect, _) = ui.allocate_exact_size(vec2(width, note.size().y), Sense::hover());
+                let x = if view.locale.rtl() {
+                    rect.right() - note.size().x
+                } else {
+                    rect.left()
+                };
+                note.paint(ui, pos2(x, rect.top()), palette.secondary);
+            }
             None
         }
         Content::GroupInvitation {
             name,
             caption,
             expires,
-            missing_join_fields,
+            ..
         } => {
-            let card = ui.available_width().min(CARD_WIDTH);
-            group_invitation_card(
-                ui,
-                view,
-                message,
-                name.as_deref(),
-                *expires,
-                *missing_join_fields,
-                card,
-                actions,
-            );
+            let card = width;
+            group_invitation_card(ui, view, message, name.as_deref(), *expires, card);
             caption.as_ref().and_then(|caption| {
                 rich_body(
                     ui,
@@ -9942,38 +10170,38 @@ fn content(
             count,
             caption,
         } => {
-            let icon = |ui: &mut egui::Ui| {
-                theme::icon(ui, Icon::Sticker, 20.0, palette.accent);
+            let stickers = crate::i18n::ngettext(view.locale, "{} sticker", "{} stickers", *count)
+                .replace("{}", &count.to_string());
+            let detail = if publisher.trim().is_empty() {
+                stickers
+            } else {
+                format!("{publisher} · {stickers}")
             };
-            mirrored_row(ui, own, icon, |ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    widgets::rich_text(ui, name, theme::medium(14.0), palette.text);
-                    let stickers =
-                        crate::i18n::ngettext(view.locale, "{} sticker", "{} stickers", *count)
-                            .replace("{}", &count.to_string());
-                    let detail = if publisher.trim().is_empty() {
-                        stickers
-                    } else {
-                        format!("{publisher} · {stickers}")
-                    };
-                    widgets::rich_text(ui, &detail, theme::regular(12.5), palette.secondary);
-                    if let Some(caption) = caption {
-                        widgets::rich_text(ui, caption, theme::regular(13.5), palette.text);
-                    }
-                    if theme::link(
-                        ui,
-                        crate::i18n::gettext(view.locale, "View stickers"),
-                        theme::regular(12.5),
-                        palette.link,
-                    )
-                    .clicked()
-                    {
-                        actions.push(Action::ViewStickerPack(message.id.clone()));
-                    }
-                });
-            });
-            None
+            card_head(
+                ui,
+                view,
+                width,
+                CARD_PICTURE,
+                name,
+                &[&detail],
+                |ui, rect| {
+                    card_disc(ui, &palette, own, rect, Icon::Sticker);
+                },
+            );
+            if let Some(caption) = caption {
+                rich_body(
+                    ui,
+                    view,
+                    message,
+                    caption,
+                    width,
+                    Some(reserve),
+                    Some(width),
+                    actions,
+                )
+            } else {
+                None
+            }
         }
         Content::Poll { .. } => {
             super::polls::ballot(
@@ -10045,31 +10273,18 @@ fn content(
             live_location: true,
             ..
         } => {
-            mirrored_row(
+            let title = crate::i18n::gettext(view.locale, "Live location");
+            let note =
+                crate::i18n::gettext(view.locale, "Open WhatsApp on your phone to follow it.");
+            card_head(
                 ui,
-                own,
-                |ui| {
-                    theme::icon(ui, Icon::MapPin, 18.0, palette.accent);
-                },
-                |ui| {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        widgets::rich_text(
-                            ui,
-                            &crate::i18n::gettext(view.locale, "Live location"),
-                            theme::medium(14.0),
-                            palette.text,
-                        );
-                        widgets::rich_text(
-                            ui,
-                            &crate::i18n::gettext(
-                                view.locale,
-                                "Open WhatsApp on your phone to follow it.",
-                            ),
-                            theme::regular(12.5),
-                            palette.secondary,
-                        );
-                    });
+                view,
+                width,
+                CARD_PICTURE,
+                &title,
+                &[&note],
+                |ui, rect| {
+                    card_disc(ui, &palette, own, rect, Icon::MapPin);
                 },
             );
             None
@@ -10079,56 +10294,63 @@ fn content(
         } => {
             use crate::i18n::gettext;
             use crate::model::OnceMedia;
-            let text = match once {
-                Some(OnceMedia::Photo) => gettext(
-                    view.locale,
-                    "View once photo. For your privacy, it opens only on your phone.",
-                ),
-                Some(OnceMedia::Video) => gettext(
-                    view.locale,
-                    "View once video. For your privacy, it opens only on your phone.",
-                ),
-                Some(OnceMedia::Voice) => gettext(
-                    view.locale,
-                    "View once voice message. For your privacy, it opens only on your phone.",
-                ),
-                Some(OnceMedia::Audio) => gettext(
-                    view.locale,
-                    "View once audio. For your privacy, it opens only on your phone.",
-                ),
-                None if *view_once => gettext(
-                    view.locale,
-                    "View once message. For your privacy, it opens only on your phone.",
-                ),
+            let title = match once {
+                Some(OnceMedia::Photo) => gettext(view.locale, "View once photo"),
+                Some(OnceMedia::Video) => gettext(view.locale, "View once video"),
+                Some(OnceMedia::Voice) => gettext(view.locale, "View once voice message"),
+                Some(OnceMedia::Audio) => gettext(view.locale, "View once audio"),
+                None if *view_once => gettext(view.locale, "View once message"),
                 None => gettext(view.locale, "This message can only be seen on your phone."),
             };
-            mirrored_row(
+            // What we sent can be opened by the other person alone, not on our phone.
+            let note = (!own && (*view_once || once.is_some())).then(|| {
+                gettext(
+                    view.locale,
+                    "For your privacy, it opens only on your phone.",
+                )
+            });
+            card_head(
                 ui,
-                own,
-                |ui| {
-                    theme::icon(ui, Icon::Smartphone, 14.0, palette.dim);
-                },
-                |ui| {
-                    theme::text(ui, text, theme::regular(13.5), palette.secondary);
+                view,
+                width,
+                CARD_PICTURE,
+                &title,
+                note.as_deref().as_slice(),
+                |ui, rect| {
+                    card_disc(ui, &palette, own, rect, Icon::Smartphone);
                 },
             );
             None
         }
         Content::Unsupported { what } => {
-            mirrored_row(
+            use crate::i18n::gettext;
+            let waiting = what == crate::model::WAITING_FOR_MESSAGE;
+            let title = if waiting {
+                gettext(view.locale, "Waiting for this message")
+            } else {
+                gettext(view.locale, "Unsupported message")
+            };
+            let kind = capitalized(&crate::model::unsupported_kind(view.locale, what));
+            let note = gettext(view.locale, "Open WhatsApp on your phone to see it.");
+            let details: &[&str] = if waiting || what == "message" {
+                &[&note]
+            } else {
+                &[&kind, &note]
+            };
+            let icon = if waiting {
+                Icon::Clock
+            } else {
+                Icon::CircleAlert
+            };
+            card_head(
                 ui,
-                own,
-                |ui| {
-                    theme::icon(ui, Icon::CircleAlert, 14.0, palette.dim);
-                },
-                |ui| {
-                    theme::text(
-                        ui,
-                        crate::i18n::gettext(view.locale, "Unsupported: {what}")
-                            .replace("{what}", &crate::model::unsupported_kind(view.locale, what)),
-                        theme::regular(13.5),
-                        palette.secondary,
-                    );
+                view,
+                width,
+                CARD_PICTURE,
+                &title,
+                details,
+                |ui, rect| {
+                    card_disc(ui, &palette, own, rect, icon);
                 },
             );
             None
@@ -10139,6 +10361,15 @@ fn content(
             None
         }
     }
+}
+
+/// `text` with its first letter in upper case, for a phrase that stands on a
+/// line of its own.
+fn capitalized(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
 }
 
 /// Horizontal, independently cached cards with overlaid previous/next controls.
@@ -10370,8 +10601,32 @@ fn carousel_arrow(
         .bidi_hover_text(label)
 }
 
-/// Draws WhatsApp's media-album items as one compact grid with one batch
-/// action, and returns where each member's tile was drawn.
+/// Space between an album's pictures.
+const ALBUM_GAP: f32 = 3.0;
+
+/// How the pictures of an album `count` long share its rows: in pairs, after
+/// one across the whole width where the count is odd, so none leaves a hole.
+fn album_rows(count: usize) -> impl Iterator<Item = std::ops::Range<usize>> {
+    let lone = count % 2;
+    (0..lone)
+        .map(|_| 0..1)
+        .chain((lone..count).step_by(2).map(|start| start..start + 2))
+}
+
+/// Whether an album's time sits over its last picture, as a lone picture's
+/// does: only while no caption stands between the two.
+fn album_time_over_picture(messages: &[Message]) -> bool {
+    messages.iter().all(|message| match &message.content {
+        Content::Image { caption, .. } | Content::Video { caption, .. } => {
+            caption.as_deref().is_none_or(str::is_empty)
+        }
+        _ => true,
+    })
+}
+
+/// Draws WhatsApp's media-album items as one compact grid, and returns where
+/// each member's tile was drawn. What can be done with all of them is on the
+/// bubble's foot ([`album_buttons`]).
 fn album_content(
     ui: &mut egui::Ui,
     view: &View<'_>,
@@ -10379,27 +10634,35 @@ fn album_content(
     width: f32,
     actions: &mut Vec<Action>,
 ) -> Vec<(Rect, String)> {
-    let gap = 3.0;
-    let columns = 2;
-    let tile = ((width - gap * (columns - 1) as f32) / columns as f32).max(80.0);
+    let tile = ((width - ALBUM_GAP) / 2.0).max(80.0);
+    let full = tile * 2.0 + ALBUM_GAP;
     let mut tiles = Vec::with_capacity(messages.len());
-    for (row, chunk) in messages.chunks(columns).enumerate() {
-        // An own bubble lays out right to left; the grid keeps reading order.
-        ui.allocate_ui_with_layout(
-            vec2(tile * columns as f32 + gap, tile),
-            Layout::left_to_right(Align::Min),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                for (column, message) in chunk.iter().enumerate() {
-                    if let Some(rect) =
-                        album_tile(ui, view, message, vec2(tile, tile), row, column, actions)
-                    {
-                        tiles.push((rect, message.id.clone()));
+    ui.scope(|ui| {
+        // As far apart down the grid as across it.
+        ui.spacing_mut().item_spacing = Vec2::splat(ALBUM_GAP);
+        for (row, members) in album_rows(messages.len()).enumerate() {
+            // A picture across the whole width keeps a photo's shape.
+            let size = if members.len() == 1 {
+                vec2(full, full * 0.6)
+            } else {
+                Vec2::splat(tile)
+            };
+            // An own bubble lays out right to left; the grid keeps reading order.
+            ui.allocate_ui_with_layout(
+                vec2(full, size.y),
+                Layout::left_to_right(Align::Min),
+                |ui| {
+                    for (column, message) in messages[members].iter().enumerate() {
+                        if let Some(rect) =
+                            album_tile(ui, view, message, size, row, column, actions)
+                        {
+                            tiles.push((rect, message.id.clone()));
+                        }
                     }
-                }
-            },
-        );
-    }
+                },
+            );
+        }
+    });
 
     for message in messages {
         let caption = match &message.content {
@@ -10425,70 +10688,53 @@ fn album_content(
         }
     }
 
-    let missing: Vec<&Message> = messages
-        .iter()
-        .filter(|message| {
-            message
-                .content
-                .media()
-                .is_some_and(|media| media.path.is_none())
-        })
-        .collect();
-    let files: Vec<(PathBuf, String)> = messages
-        .iter()
-        .filter_map(|message| {
-            let path = message.content.media()?.path.as_ref()?;
-            Some((
-                path.clone(),
-                attachment_name(&message.content, message.timestamp, path),
-            ))
-        })
-        .collect();
-    if !files.is_empty()
-        && theme::pill_button(
-            ui,
-            &view.palette,
-            &crate::i18n::gettext(view.locale, "Save all…"),
-            true,
-        )
-        .clicked()
-    {
-        actions.push(Action::SaveAttachments { files });
-    }
-    if !missing.is_empty() {
-        let downloading = missing.iter().all(|message| {
-            message
-                .content
-                .media()
-                .is_some_and(|media| matches!(media.state, MediaState::Downloading))
-        });
-        if theme::pill_button(
-            ui,
-            &view.palette,
-            &if downloading {
-                crate::i18n::gettext(view.locale, "Downloading…")
-            } else {
-                crate::i18n::gettext(view.locale, "Download all")
-            },
-            !downloading,
-        )
-        .clicked()
-        {
-            for message in missing {
-                if let Some(media) = message.content.media()
-                    && !matches!(media.state, MediaState::Downloading)
-                {
-                    actions.push(Action::Download {
-                        manual: true,
-                        card: None,
-                        chat: message.chat.clone(),
-                        message: message.id.clone(),
-                    });
-                }
-            }
+    tiles
+}
+
+/// What can be done with a whole album, across the foot of its bubble: save
+/// the pictures that are here, and fetch the ones that are not.
+fn album_buttons(view: &View<'_>, messages: &[Message]) -> Vec<CardButton> {
+    use crate::i18n::gettext;
+    let mut files = Vec::new();
+    let mut downloads = Vec::new();
+    let mut missing = false;
+    for message in messages {
+        let Some(media) = message.content.media() else {
+            continue;
+        };
+        if let Some(path) = &media.path {
+            let name = attachment_name(&message.content, message.timestamp, path);
+            files.push((path.clone(), name));
+            continue;
+        }
+        missing = true;
+        if !matches!(media.state, MediaState::Downloading) {
+            downloads.push(Action::Download {
+                manual: true,
+                card: None,
+                chat: message.chat.clone(),
+                message: message.id.clone(),
+            });
         }
     }
-    tiles
+    let mut buttons = Vec::new();
+    if !files.is_empty() {
+        buttons.push(CardButton::new(
+            gettext(view.locale, "Save all…"),
+            Some(Action::SaveAttachments { files }),
+        ));
+    }
+    if missing {
+        buttons.push(CardButton {
+            label: if downloads.is_empty() {
+                gettext(view.locale, "Downloading…")
+            } else {
+                gettext(view.locale, "Download all")
+            },
+            actions: downloads,
+        });
+    }
+    buttons
 }
 
 /// Draws one album member with its own download, selection and activation
@@ -11164,17 +11410,25 @@ fn rich_body(
         // Span the card width and keep the text left-aligned in own bubbles.
         allocation.x = allocation.x.max(span);
     }
+    let selection_alive = ui.input(|input| input.pointer.primary_down())
+        || ui
+            .ctx()
+            .plugin_opt::<egui::text_selection::LabelSelectionState>()
+            .is_some_and(|plugin| plugin.lock().has_selection());
     // Register the body for transcript formatting when copying across messages.
     if let Some(copy_rows) = view.copy_rows {
+        let mut row = transcript_row(
+            view,
+            message,
+            laid.galley.text().to_owned(),
+            laid.placements().to_vec(),
+        );
+        // Only a selection can be copied from here.
+        row.source = selection_alive.then(|| markup::source(text, &mentions));
         copy_rows
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .push(transcript_row(
-                view,
-                message,
-                laid.galley.text().to_owned(),
-                laid.placements().to_vec(),
-            ));
+            .push(row);
     }
     // Click links and drag to select text.
     // Text selection and web links do not need a sequential Tab stop.
@@ -11276,11 +11530,6 @@ fn rich_body(
     // Keep off-screen selected bodies registered so scrolling does not lose
     // the selection anchor or omit copied text.
     let visible = ui.is_rect_visible(rect);
-    let selection_alive = ui.input(|input| input.pointer.primary_down())
-        || ui
-            .ctx()
-            .plugin_opt::<egui::text_selection::LabelSelectionState>()
-            .is_some_and(|plugin| plugin.lock().has_selection());
     let origin = if rtl && inline.is_none() {
         pos2(rect.right() - size.x, rect.top())
     } else {
@@ -11592,105 +11841,156 @@ fn view_invitation_action(message: &Message) -> Action {
     }
 }
 
-/// The invitation and its status form an inset card; the optional note belongs to the bubble.
-#[expect(clippy::too_many_arguments)]
+/// Whether an invitation can no longer be used, or never could.
+fn invitation_status(
+    view: &View<'_>,
+    expires: Option<i64>,
+    missing_join_fields: bool,
+) -> Option<std::borrow::Cow<'static, str>> {
+    use crate::i18n::gettext;
+    if expires.is_some_and(|until| until <= view.now) {
+        Some(gettext(view.locale, "Invite expired"))
+    } else if expires.is_none() || missing_join_fields {
+        Some(gettext(view.locale, "Invite unavailable"))
+    } else {
+        None
+    }
+}
+
+/// The group an invitation leads to, its picture beside its name. The note
+/// that came with it follows, and the button to view it is at the foot.
 fn group_invitation_card(
     ui: &mut egui::Ui,
     view: &View<'_>,
     message: &Message,
     name: Option<&str>,
     expires: Option<i64>,
-    missing_join_fields: bool,
     width: f32,
-    actions: &mut Vec<Action>,
 ) {
-    use crate::i18n::gettext;
     let palette = view.palette;
+    let own = message.from_me;
     let remaining = expires.map(|until| until.saturating_sub(view.now));
     if let Some(seconds) = remaining.filter(|seconds| *seconds > 0) {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs(seconds.min(86400) as u64));
     }
-    let expired = remaining.is_some_and(|seconds| seconds <= 0);
-    let unavailable = expires.is_none() || missing_join_fields;
-    let can_preview = can_view_invitation(view, message);
+    let label = crate::i18n::gettext(view.locale, "WhatsApp group invite");
+    let (title, details) = match name {
+        Some(name) => (name, vec![label.as_ref()]),
+        None => (label.as_ref(), Vec::new()),
+    };
+    card_head(
+        ui,
+        view,
+        width,
+        CARD_PICTURE,
+        title,
+        &details,
+        |ui, rect| {
+            card_disc(ui, &palette, own, rect, Icon::Users);
+            if let Some(bytes) = message.thumbnail.as_deref() {
+                let uri = thumbnail_uri(ui.ctx(), &message.chat, &message.id, bytes);
+                paint_cover(ui, uri, rect, rect.width() / 2.0);
+            }
+        },
+    );
+}
+
+/// Lines a card's title may take before it is cut, so files whose long names
+/// share their start can be told apart.
+const CARD_TITLE_ROWS: usize = 2;
+
+/// The width of the words beside a picture `side` points wide, on a card
+/// `card` points wide.
+fn card_title_width(card: f32, side: f32) -> f32 {
+    (card - side - CARD_GAP).max(1.0)
+}
+
+/// The top of a card: a picture `side` points wide, which `picture` paints,
+/// with the title and its details beside it on one centre line. Returns where
+/// it is, and whether the title was cut.
+fn card_head(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    width: f32,
+    side: f32,
+    title: &str,
+    details: &[&str],
+    picture: impl FnOnce(&mut egui::Ui, Rect),
+) -> (Rect, bool) {
+    /// Lines a detail may take: an address or a hint needs more than one.
+    const DETAIL_ROWS: usize = 3;
+    let palette = view.palette;
+    let room = card_title_width(width, side);
+    let title = widgets::line(
+        ui,
+        title,
+        theme::semibold(15.0),
+        palette.text,
+        room,
+        CARD_TITLE_ROWS,
+    );
+    let cut = title.is_elided();
+    let details: Vec<_> = details
+        .iter()
+        .map(|detail| {
+            let font = theme::regular(13.0);
+            widgets::line(ui, detail, font, palette.secondary, room, DETAIL_ROWS)
+        })
+        .collect();
+    let text = title.size().y
+        + details
+            .iter()
+            .map(|detail| detail.size().y + 2.0)
+            .sum::<f32>();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, text.max(side)), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return (rect, cut);
+    }
     // The card starts on the reading side, whichever side the bubble is on.
-    let column = Layout::top_down(if view.locale.rtl() {
-        Align::Max
-    } else {
-        Align::Min
-    });
-    ui.allocate_ui_with_layout(vec2(width, 0.0), column, |ui| {
-        ui.set_width(width);
-        Frame::new()
-            .fill(Color32::from_black_alpha(30))
-            .corner_radius(6)
-            .show(ui, |ui| {
-                ui.set_width(width);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                Frame::new().inner_margin(Margin::same(8)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let (rect, _) = ui.allocate_exact_size(vec2(42.0, 42.0), Sense::hover());
-                        ui.painter().circle_filled(
-                            rect.center(),
-                            rect.width() / 2.0,
-                            palette.secondary.gamma_multiply(0.55),
-                        );
-                        theme::paint_icon(ui, Icon::Users, rect, 24.0, palette.text);
-                        if ui.is_rect_visible(rect)
-                            && let Some(bytes) = message.thumbnail.as_deref()
-                        {
-                            let uri = thumbnail_uri(ui.ctx(), &message.chat, &message.id, bytes);
-                            paint_cover(ui, uri, rect, rect.width() / 2.0);
-                        }
-                        super::mirror::vertical(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            if let Some(name) = name {
-                                widgets::rich_text(ui, name, theme::semibold(15.0), palette.text);
-                            }
-                            theme::text(
-                                ui,
-                                gettext(view.locale, "WhatsApp group invite"),
-                                theme::regular(13.0),
-                                palette.secondary,
-                            );
-                        });
-                    });
-                });
-                if expired || unavailable || can_preview {
-                    Frame::new()
-                        .fill(Color32::from_black_alpha(24))
-                        .corner_radius(CornerRadius {
-                            sw: 6,
-                            se: 6,
-                            ..Default::default()
-                        })
-                        .inner_margin(Margin::symmetric(8, 4))
-                        .show(ui, |ui| {
-                            ui.set_width((width - 16.0).max(1.0));
-                            if can_preview {
-                                if theme::link(
-                                    ui,
-                                    gettext(view.locale, "View invite"),
-                                    theme::medium(13.0),
-                                    palette.link,
-                                )
-                                .clicked()
-                                {
-                                    actions.push(view_invitation_action(message));
-                                }
-                            } else {
-                                let status = if expired {
-                                    gettext(view.locale, "Invite expired")
-                                } else {
-                                    gettext(view.locale, "Invite unavailable")
-                                };
-                                theme::text(ui, status, theme::regular(13.0), palette.secondary);
-                            }
-                        });
-                }
-            });
-    });
+    let rtl = view.locale.rtl();
+    let frame = Rect::from_center_size(
+        pos2(
+            if rtl {
+                rect.right() - side / 2.0
+            } else {
+                rect.left() + side / 2.0
+            },
+            rect.center().y,
+        ),
+        Vec2::splat(side),
+    );
+    picture(ui, frame);
+    let start = |line: f32| {
+        if rtl {
+            frame.left() - CARD_GAP - line
+        } else {
+            frame.right() + CARD_GAP
+        }
+    };
+    let mut y = rect.center().y - text / 2.0;
+    title.paint(ui, pos2(start(title.size().x), y), palette.text);
+    y += title.size().y + 2.0;
+    for detail in details {
+        detail.paint(ui, pos2(start(detail.size().x), y), palette.secondary);
+        y += detail.size().y + 2.0;
+    }
+    (rect, cut)
+}
+
+/// A tinted disc standing in for a card's picture, and the colour of what goes
+/// on it. The accent hardly shows on our own bubbles, which take the text's.
+fn card_disc_plate(ui: &egui::Ui, palette: &Palette, own: bool, rect: Rect) -> Color32 {
+    let tint = if own { palette.text } else { palette.accent };
+    ui.painter()
+        .circle_filled(rect.center(), rect.width() / 2.0, tint.gamma_multiply(0.16));
+    tint
+}
+
+/// Stands in for a card's picture: `icon` on a tinted disc.
+fn card_disc(ui: &egui::Ui, palette: &Palette, own: bool, rect: Rect, icon: Icon) {
+    let tint = card_disc_plate(ui, palette, own, rect);
+    theme::paint_icon(ui, icon, rect, 22.0, tint);
 }
 
 /// A shared contact as the phone shows it: the person's photo with the name
@@ -11702,109 +12002,184 @@ fn contact_card(
     display_name: &str,
     width: f32,
 ) {
-    const GAP: f32 = 12.0;
     let palette = view.palette;
     let contact = shared_contact(ui.ctx(), message);
     let name = contact
         .as_ref()
         .map_or(display_name, |contact| contact.name.as_str());
-    let room = (width - CONTACT_PHOTO - GAP).max(1.0);
-    let title = widgets::line(ui, name, theme::semibold(15.0), palette.text, room, 2);
-    let number = contact.as_ref().map(|contact| {
-        widgets::line(
-            ui,
-            &shared_contact_number(contact),
-            theme::regular(13.0),
-            palette.secondary,
-            room,
-            1,
-        )
-    });
-    let below = number.as_ref().map_or(0.0, |number| number.size().y + 2.0);
-    let text = title.size().y + below;
-    let (rect, _) = ui.allocate_exact_size(vec2(width, text.max(CONTACT_PHOTO)), Sense::hover());
-    if !ui.is_rect_visible(rect) {
-        return;
-    }
-    // The card starts on the reading side, whichever side the bubble is on.
-    let rtl = view.locale.rtl();
-    let photo = Rect::from_center_size(
-        pos2(
-            if rtl {
-                rect.right() - CONTACT_PHOTO / 2.0
-            } else {
-                rect.left() + CONTACT_PHOTO / 2.0
-            },
-            rect.center().y,
-        ),
-        Vec2::splat(CONTACT_PHOTO),
-    );
+    let number = contact.as_deref().map(shared_contact_number);
     let chat = contact.as_ref().and_then(|contact| contact.chat());
-    widgets::paint_avatar(
-        ui,
-        &palette,
-        photo,
-        name,
-        chat.as_deref().unwrap_or(name),
-        chat.as_ref()
-            .and_then(|chat| view.avatars.get(chat))
-            .and_then(|picture| picture.as_deref()),
-    );
-    let start = |line: f32| {
-        if rtl {
-            photo.left() - GAP - line
-        } else {
-            photo.right() + GAP
+    let details: Vec<_> = number.iter().map(String::as_str).collect();
+    card_head(ui, view, width, CARD_PICTURE, name, &details, |ui, rect| {
+        widgets::paint_avatar(
+            ui,
+            &palette,
+            rect,
+            name,
+            chat.as_deref().unwrap_or(name),
+            chat.as_ref()
+                .and_then(|chat| view.avatars.get(chat))
+                .and_then(|picture| picture.as_deref()),
+        );
+    });
+}
+
+/// A button across the foot of a card. One without an action only says how
+/// things stand.
+struct CardButton {
+    label: std::borrow::Cow<'static, str>,
+    actions: Vec<Action>,
+}
+
+impl CardButton {
+    fn new(label: std::borrow::Cow<'static, str>, action: Option<Action>) -> Self {
+        Self {
+            label,
+            actions: action.into_iter().collect(),
         }
-    };
-    let top = rect.center().y - text / 2.0;
-    title.paint(ui, pos2(start(title.size().x), top), palette.text);
-    if let Some(number) = number {
-        let at = pos2(start(number.size().x), top + text - number.size().y);
-        number.paint(ui, at, palette.secondary);
     }
 }
 
-/// What can be done with a shared contact, across the foot of its bubble as
-/// on the phone: write to the person, and save them unless they are known.
-/// The two share a row where both fit, and stack where they do not.
-fn contact_buttons(
-    ui: &mut egui::Ui,
-    view: &View<'_>,
-    message: &Message,
-    width: f32,
-    actions: &mut Vec<Action>,
-) {
+/// What can be done with `message`'s card, across the foot of its bubble as
+/// on the phone. Business messages have buttons of their own.
+fn card_buttons(ui: &egui::Ui, view: &View<'_>, message: &Message) -> Vec<CardButton> {
+    use crate::i18n::gettext;
+    let button = |label, action| vec![CardButton::new(label, action)];
+    match &message.content {
+        Content::Contact { .. } => contact_buttons(ui, view, message),
+        Content::Document { media, .. } => file_buttons(view, message, media),
+        // Drawn as a file until it has a frame to show.
+        Content::Video {
+            media, note: false, ..
+        } if message.thumbnail.is_none() && media.path.is_none() => {
+            file_buttons(view, message, media)
+        }
+        Content::Location {
+            latitude,
+            longitude,
+            ..
+        }
+        | Content::LiveLocation {
+            latitude,
+            longitude,
+            ..
+        } => {
+            let spot = Spot {
+                latitude: *latitude,
+                longitude: *longitude,
+            };
+            let open = Action::OpenUrl(crate::geo::map_url(spot));
+            button(gettext(view.locale, "Open in a map"), Some(open))
+        }
+        Content::StickerPack { .. } => {
+            let open = Action::ViewStickerPack(message.id.clone());
+            button(gettext(view.locale, "View stickers"), Some(open))
+        }
+        Content::GroupInvitation {
+            expires,
+            missing_join_fields,
+            ..
+        } => {
+            if let Some(label) = invitation_status(view, *expires, *missing_join_fields) {
+                return button(label, None);
+            }
+            if !can_view_invitation(view, message) {
+                return Vec::new();
+            }
+            let open = view_invitation_action(message);
+            button(gettext(view.locale, "View invite"), Some(open))
+        }
+        Content::Poll { state, .. } => {
+            let open = Action::ShowDialog(Dialog::PollResults {
+                chat: message.chat.clone(),
+                message: message.id.clone(),
+            });
+            let open = (state.voters > 0).then_some(open);
+            button(gettext(view.locale, "Show votes"), open)
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// A file's buttons: download it, or open it and save a copy.
+fn file_buttons(view: &View<'_>, message: &Message, media: &Media) -> Vec<CardButton> {
+    use crate::i18n::gettext;
+    if let Some(path) = &media.path {
+        return vec![
+            CardButton::new(
+                gettext(view.locale, "Open"),
+                Some(Action::OpenFile(path.clone())),
+            ),
+            CardButton::new(
+                gettext(view.locale, "Save as…"),
+                Some(Action::SaveAttachmentAs {
+                    path: path.clone(),
+                    name: attachment_name(&message.content, message.timestamp, path),
+                }),
+            ),
+        ];
+    }
+    let download = Action::Download {
+        manual: true,
+        card: None,
+        chat: view.chat.id.clone(),
+        message: message.id.clone(),
+    };
+    let starts = download_starts_by_itself(&message.content, view.auto_download);
+    let (label, action) = match &media.state {
+        MediaState::Failed(_) => (gettext(view.locale, "Try again"), Some(download)),
+        MediaState::Idle if !starts => (gettext(view.locale, "Download"), Some(download)),
+        _ => (gettext(view.locale, "Downloading…"), None),
+    };
+    vec![CardButton::new(label, action)]
+}
+
+/// A shared contact's buttons: write to the person, and save them unless they
+/// are known.
+fn contact_buttons(ui: &egui::Ui, view: &View<'_>, message: &Message) -> Vec<CardButton> {
     use crate::i18n::gettext;
     let Some(contact) = shared_contact(ui.ctx(), message) else {
-        return;
+        return Vec::new();
     };
     let (Some(account), Some(chat)) = (&contact.account, contact.chat()) else {
-        return;
+        return Vec::new();
     };
-    let palette = view.palette;
-    let mut buttons = vec![(
+    let mut buttons = vec![CardButton::new(
         gettext(view.locale, "Message"),
-        Action::StartChat {
+        Some(Action::StartChat {
             id: chat.clone(),
             name: contact.name.clone(),
             dismiss_dialog: true,
-        },
+        }),
     )];
     if !view.contacts.contains_key(&chat) {
         // Split where the card's first name ends, so a first name of several
         // words stays whole.
         let (first, last) = crate::util::editor_names(&contact.name, contact.first_name.as_deref());
-        buttons.push((
+        buttons.push(CardButton::new(
             gettext(view.locale, "Add contact"),
-            Action::NewContact {
+            Some(Action::NewContact {
                 phone: format!("+{account}"),
                 first,
                 last,
                 to_phone: None,
-            },
+            }),
         ));
     }
+    buttons
+}
+
+/// Draws a card's buttons across the foot of its bubble. Two share a row
+/// where both fit, and stack where they do not.
+fn card_foot(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    buttons: Vec<CardButton>,
+    width: f32,
+    actions: &mut Vec<Action>,
+) {
+    let palette = view.palette;
     // As the option rows of a business message: link colours are meant for
     // incoming bubbles, and an outgoing one is tinted.
     let color = if message.from_me {
@@ -11821,16 +12196,21 @@ fn contact_buttons(
     let font = theme::medium(14.0);
     let labels: Vec<_> = buttons
         .iter()
-        .map(|(label, _)| {
+        .map(|button| {
+            let color = if !button.actions.is_empty() {
+                color
+            } else {
+                palette.secondary
+            };
             ui.painter()
-                .bidi_layout_no_wrap(label.to_string(), font.clone(), color)
+                .bidi_layout_no_wrap(button.label.to_string(), font.clone(), color)
         })
         .collect();
     let share = full / buttons.len() as f32;
     let beside = labels.iter().all(|label| label.size().x + 20.0 <= share);
     let rows = if beside { 1 } else { buttons.len() };
     let (rect, _) = ui.allocate_exact_size(
-        vec2(width, rows as f32 * CONTACT_BUTTON - bottom),
+        vec2(width, rows as f32 * CARD_BUTTON - bottom),
         Sense::hover(),
     );
     let area = Rect::from_min_max(rect.min - vec2(left, 0.0), rect.max + vec2(right, bottom));
@@ -11841,7 +12221,17 @@ fn contact_buttons(
     };
     let line = Stroke::new(1.0, palette.secondary.gamma_multiply(0.25));
     let count = buttons.len();
-    for (index, ((label, action), galley)) in buttons.into_iter().zip(labels).enumerate() {
+    for (
+        index,
+        (
+            CardButton {
+                label,
+                actions: asked,
+            },
+            galley,
+        ),
+    ) in buttons.into_iter().zip(labels).enumerate()
+    {
         let button = if beside {
             // The first button is on the reading side.
             let column = if view.locale.rtl() {
@@ -11855,16 +12245,21 @@ fn contact_buttons(
             )
         } else {
             Rect::from_min_size(
-                pos2(area.left(), area.top() + index as f32 * CONTACT_BUTTON),
-                vec2(full, CONTACT_BUTTON),
+                pos2(area.left(), area.top() + index as f32 * CARD_BUTTON),
+                vec2(full, CARD_BUTTON),
             )
         };
-        let id = bubble_id(&message.chat, &message.id).with(("contact-button", index));
-        let response = ui
-            .interact(button, id, Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let id = bubble_id(&message.chat, &message.id).with(("card-button", index));
+        let enabled = !asked.is_empty();
+        let response = if enabled {
+            ui.interact(button, id, Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+        } else {
+            ui.interact(button, id, Sense::hover())
+        };
         response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label.as_ref())
+            let enabled = enabled && ui.is_enabled();
+            egui::WidgetInfo::labeled(egui::Role::Button, enabled, label.as_ref())
         });
         theme::reveal_focus(&response);
         #[cfg(test)]
@@ -11878,7 +12273,7 @@ fn contact_buttons(
                     0
                 }
             };
-            if response.hovered() || response.has_focus() {
+            if enabled && (response.hovered() || response.has_focus()) {
                 ui.painter().rect_filled(
                     button,
                     CornerRadius {
@@ -11904,7 +12299,7 @@ fn contact_buttons(
             ui.painter().galley(place, galley, color);
         }
         if response.clicked() {
-            actions.push(action);
+            actions.extend(asked);
         }
     }
 }
@@ -11973,68 +12368,36 @@ fn preview_layout(
     .rect
 }
 
-/// A location as a card: the map preview WhatsApp sent across the top, then
-/// a pinned title, an optional detail line, and a link to open the spot.
-#[expect(clippy::too_many_arguments)]
+/// A location as a card: the map WhatsApp sent, or a pin where it sent none,
+/// with the place and its details beside it.
 fn location_card(
     ui: &mut egui::Ui,
     view: &View<'_>,
     message: &Message,
     preview_key: &str,
     title: &str,
-    detail: Option<String>,
-    note: Option<String>,
-    (latitude, longitude): (f64, f64),
-    actions: &mut Vec<Action>,
+    details: Vec<&str>,
+    width: f32,
 ) {
     let palette = view.palette;
-    // A bounded, left-aligned layout: own bubbles inherit right-to-left flow,
-    // which would otherwise stretch the card and make its width oscillate.
-    let card = ui.available_width().min(LOCATION_CARD_WIDTH);
-    ui.allocate_ui_with_layout(vec2(card, 0.0), Layout::top_down(Align::Min), |ui| {
-        ui.set_width(card);
-        ui.spacing_mut().item_spacing.y = 2.0;
-        // The preview already marks the spot. Crop the square preview to the
-        // card's shape.
-        if let Some(bytes) = message.thumbnail.as_deref()
-            && !bytes.is_empty()
-        {
-            let uri = thumbnail_uri(ui.ctx(), &message.chat, preview_key, bytes);
-            let height = (card * 0.56).round();
-            let crop = (1.0 - height / card) / 2.0;
-            ui.add(
-                egui::Image::new(uri)
-                    .maintain_aspect_ratio(false)
-                    .uv(Rect::from_min_max(pos2(0.0, crop), pos2(1.0, 1.0 - crop)))
-                    .fit_to_exact_size(Vec2::new(card, height))
-                    .corner_radius(8.0),
-            );
-            ui.add_space(4.0);
-        }
-        ui.horizontal(|ui| {
-            theme::icon(ui, Icon::MapPin, 16.0, palette.accent);
-            widgets::rich_text(ui, title, theme::medium(14.0), palette.text);
-        });
-        if let Some(detail) = detail {
-            widgets::rich_text(ui, &detail, theme::regular(12.5), palette.secondary);
-        }
-        if let Some(note) = note {
-            widgets::rich_text(ui, &note, theme::regular(12.5), palette.secondary);
-        }
-        if theme::link(
-            ui,
-            crate::i18n::gettext(view.locale, "Open in a map").as_ref(),
-            theme::regular(12.5),
-            palette.link,
-        )
-        .clicked()
-        {
-            let spot = Spot {
-                latitude,
-                longitude,
-            };
-            actions.push(Action::OpenUrl(crate::geo::map_url(spot)));
-        }
+    let own = message.from_me;
+    let map = message
+        .thumbnail
+        .as_deref()
+        .filter(|bytes| !bytes.is_empty());
+    let side = if map.is_some() {
+        CARD_MAP
+    } else {
+        CARD_PICTURE
+    };
+    card_head(ui, view, width, side, title, &details, |ui, rect| {
+        let Some(bytes) = map else {
+            card_disc(ui, &palette, own, rect, Icon::MapPin);
+            return;
+        };
+        ui.painter().rect_filled(rect, 8.0, palette.surface);
+        let uri = thumbnail_uri(ui.ctx(), &message.chat, preview_key, bytes);
+        paint_cover(ui, uri, rect, 8.0);
     });
 }
 
@@ -12206,7 +12569,7 @@ fn picture(
                         path,
                         view.player.status(&message.id).state,
                     );
-                let moving = view.animate && (sounding || response.hovered());
+                let moving = view.animate && sounding || view.hover_plays && response.hovered();
                 match animation::frame(ui, path, rect, moving) {
                     animation::Frame::Ready(texture) => {
                         ui.painter().image(
@@ -12703,7 +13066,7 @@ fn video(
             ui,
             path,
             rect,
-            view.animate && response.hovered(),
+            view.hover_plays && response.hovered(),
         )),
         _ => None,
     };
@@ -13302,15 +13665,8 @@ fn fit_within(size: Vec2, rect: Rect) -> Rect {
     Rect::from_center_size(rect.center(), size * scale)
 }
 
-/// Lines an attachment's name may take before it is cut.
-const ATTACHMENT_NAME_ROWS: usize = 2;
-
-/// The width of an attachment card's name in a card `card` points wide: what
-/// the icon, the action and the gaps between them leave.
-fn attachment_name_width(card: f32) -> f32 {
-    (card - 70.0).max(0.0)
-}
-
+/// A file as a card. A click anywhere on it downloads the file or opens it,
+/// as the buttons at its foot do where it has any.
 #[allow(clippy::too_many_arguments)]
 fn attachment(
     ui: &mut egui::Ui,
@@ -13324,78 +13680,40 @@ fn attachment(
     actions: &mut Vec<Action>,
 ) {
     let palette = view.palette;
-    // Include margins in the settled row width.
-    let card = (width - 20.0).max(0.0);
-    // The name takes a second line before it is cut, so files whose long
-    // names share their start can be told apart; one still cut shows whole
-    // under the pointer.
-    let name = widgets::line(
+    // A business message's own buttons are at its foot, so its file says on
+    // the disc that it has yet to be downloaded.
+    let business = matches!(message.content, Content::Interactive { .. });
+    let detail = match &media.state {
+        MediaState::Failed(error) if business => {
+            crate::i18n::gettext(view.locale, "{error}. Click to retry.").replace("{error}", error)
+        }
+        MediaState::Failed(error) => error.clone(),
+        _ => detail.to_owned(),
+    };
+    let (rect, cut) = card_head(
         ui,
+        view,
+        width,
+        CARD_PICTURE,
         title,
-        theme::medium(14.0),
-        palette.text,
-        attachment_name_width(card),
-        ATTACHMENT_NAME_ROWS,
-    );
-    let rows = name.galley.rows.len().max(1) as f32;
-    let taller = name.size().y * (rows - 1.0) / rows;
-    let cut = name.is_elided();
-    let response = Frame::new()
-        .fill(palette.window.gamma_multiply(0.35))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(10, 8))
-        .show(ui, |ui| {
-            ui.set_width(card);
-
-            let disc = |ui: &mut egui::Ui| {
-                let (disc, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
-                ui.painter().circle_filled(
-                    disc.center(),
-                    18.0,
-                    palette.accent.gamma_multiply(0.25),
-                );
-                theme::paint_icon(ui, icon, disc, 18.0, palette.accent);
-            };
-            let action = |ui: &mut egui::Ui| match (&media.path, &media.state) {
-                (Some(_), _) => {
-                    theme::icon(ui, Icon::ExternalLink, 18.0, palette.secondary);
-                }
+        &[&detail],
+        |ui, rect| {
+            let own = message.from_me;
+            match (&media.path, &media.state) {
                 (None, MediaState::Downloading) => {
-                    theme::progress(ui, 18.0, download_fraction(view, message), palette.accent);
+                    let tint = card_disc_plate(ui, &palette, own, rect);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                        ui.centered_and_justified(|ui| {
+                            theme::progress(ui, 24.0, download_fraction(view, message), tint);
+                        });
+                    });
                 }
-                (None, _) => {
-                    theme::icon(ui, Icon::Download, 18.0, palette.secondary);
-                }
-            };
-            let column = |ui: &mut egui::Ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.set_width(attachment_name_width(card));
-                    let (_, rect) = ui.allocate_space(name.size());
-                    name.paint(ui, rect.min, palette.text);
-                    let detail = match &media.state {
-                        MediaState::Failed(error) => {
-                            crate::i18n::gettext(view.locale, "{error}. Click to retry.")
-                                .replace("{error}", error)
-                        }
-                        _ => detail.to_owned(),
-                    };
-                    theme::text(ui, detail, theme::regular(12.0), palette.secondary);
-                });
-            };
-            // Fix the row left-to-right at the card width in own bubbles.
-            ui.allocate_ui_with_layout(
-                vec2(card, 52.0 + taller),
-                Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    disc(ui);
-                    column(ui);
-                    action(ui);
-                },
-            );
-        })
-        .response;
-    let auto = ui.is_rect_visible(response.rect)
+                (None, _) if business => card_disc(ui, &palette, own, rect, Icon::Download),
+                _ => card_disc(ui, &palette, own, rect, icon),
+            }
+        },
+    );
+    let auto = ui.is_rect_visible(rect)
         && media.path.is_none()
         && matches!(media.state, MediaState::Idle)
         && auto_download_allowed(media, false, view.auto_download);
@@ -13408,14 +13726,11 @@ fn attachment(
         });
     }
     ui.ctx().data_mut(|data| {
-        data.insert_temp(
-            bubble_id(&view.chat.id, &message.id).with("card"),
-            response.rect,
-        );
+        data.insert_temp(bubble_id(&view.chat.id, &message.id).with("card"), rect);
     });
     let response = ui
         .interact(
-            response.rect,
+            rect,
             ui.scope_id().with(("attachment", &message.id)),
             Sense::click(),
         )
@@ -15754,26 +16069,30 @@ END:VCARD"
         );
     }
 
-    #[test]
-    fn right_clicking_a_link_in_a_message_offers_copy_link() {
-        fn run_bubble(
-            ctx: &egui::Context,
-            msg: &Message,
-            events: Vec<egui::Event>,
-        ) -> (egui::FullOutput, Vec<Action>) {
-            let mut actions = Vec::new();
-            let mut output = None;
-            with_still_view(|view| {
-                let mut out = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            vec2(600.0, 400.0),
-                        )),
-                        events,
-                        ..Default::default()
-                    },
-                    |ui| {
+    fn run_bubble(
+        ctx: &egui::Context,
+        msg: &Message,
+        events: Vec<egui::Event>,
+    ) -> (egui::FullOutput, Vec<Action>) {
+        run_bubbles(ctx, &[msg], events)
+    }
+
+    fn run_bubbles(
+        ctx: &egui::Context,
+        messages: &[&Message],
+        events: Vec<egui::Event>,
+    ) -> (egui::FullOutput, Vec<Action>) {
+        let mut actions = Vec::new();
+        let mut output = None;
+        with_still_view(|view| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    for msg in messages {
                         bubble(
                             ui,
                             view,
@@ -15786,47 +16105,169 @@ END:VCARD"
                             },
                             &mut actions,
                         );
-                    },
-                );
-                out.textures_delta.clear();
-                output = Some(out);
-            });
-            (output.unwrap(), actions)
-        }
+                    }
+                },
+            );
+            out.textures_delta.clear();
+            output = Some(out);
+        });
+        (output.unwrap(), actions)
+    }
 
-        fn menu_button_rect(output: &egui::FullOutput, label: &str) -> Option<Rect> {
-            let tree = output.platform_output.accesskit_update.as_ref()?;
-            tree.nodes.iter().find_map(|(_, node)| {
-                if node.label() == Some(label) {
-                    let b = node.bounds()?;
-                    Some(Rect::from_min_max(
-                        pos2(b.x0 as f32, b.y0 as f32),
-                        pos2(b.x1 as f32, b.y1 as f32),
-                    ))
-                } else {
-                    None
-                }
+    fn menu_button_rect(output: &egui::FullOutput, label: &str) -> Option<Rect> {
+        let tree = output.platform_output.accesskit_update.as_ref()?;
+        tree.nodes.iter().find_map(|(_, node)| {
+            if node.label() == Some(label) {
+                let b = node.bounds()?;
+                Some(Rect::from_min_max(
+                    pos2(b.x0 as f32, b.y0 as f32),
+                    pos2(b.x1 as f32, b.y1 as f32),
+                ))
+            } else {
+                None
+            }
+        })
+    }
+
+    fn click_events(pos: egui::Pos2, button: egui::PointerButton) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    }
+
+    /// The words selected before a right-click are what "Copy text" copies;
+    /// with none selected in the message, it copies all of it (#1462).
+    #[test]
+    fn copy_text_copies_the_selected_words() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::install(&ctx);
+        let text = "Meet me at noon today";
+        ctx.add_plugin(crate::transcript::CopyAnnotator {
+            rows: std::sync::Arc::new(std::sync::Mutex::new(vec![crate::transcript::Row {
+                body: text.to_owned(),
+                ..Default::default()
+            }])),
+        });
+        let msg = message(Content::text(text));
+        run_bubble(&ctx, &msg, Vec::new());
+        let body = ctx
+            .data(|data| data.get_temp::<Rect>(bubble_id("1@s.whatsapp.net", &msg.id).with("body")))
+            .expect("body rect");
+        let word = pos2(body.right() - 12.0, body.center().y);
+        let copies = || {
+            run_bubble(
+                &ctx,
+                &msg,
+                click_events(word, egui::PointerButton::Secondary),
+            );
+            let (menu, _) = run_bubble(&ctx, &msg, Vec::new());
+            let item = menu_button_rect(&menu, "Copy text").expect("the menu is open");
+            let (_, actions) = run_bubble(
+                &ctx,
+                &msg,
+                click_events(item.center(), egui::PointerButton::Primary),
+            );
+            run_bubble(&ctx, &msg, Vec::new());
+            actions.into_iter().find_map(|action| match action {
+                Action::CopyText(copied) => Some(copied),
+                _ => None,
             })
-        }
+        };
+        assert_eq!(copies().as_deref(), Some(text));
 
-        fn click_events(pos: egui::Pos2, button: egui::PointerButton) -> Vec<egui::Event> {
-            vec![
-                egui::Event::PointerMoved(pos),
-                egui::Event::PointerButton {
-                    pos,
-                    button,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                },
-                egui::Event::PointerButton {
-                    pos,
-                    button,
-                    pressed: false,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ]
+        // A double click selects the word under it. First let the menu's own
+        // click grow old, or the two would count as a triple click.
+        for _ in 0..60 {
+            run_bubble(&ctx, &msg, Vec::new());
         }
+        for _ in 0..2 {
+            run_bubble(&ctx, &msg, click_events(word, egui::PointerButton::Primary));
+        }
+        for _ in 0..3 {
+            run_bubble(&ctx, &msg, Vec::new());
+        }
+        assert_eq!(copies().as_deref(), Some("today"));
+        assert_eq!(copies().as_deref(), Some(text), "the selection is over");
+    }
 
+    /// Words selected in one message are not copied from the menu of another
+    /// that happens to have them too (#1462).
+    #[test]
+    fn copy_text_leaves_out_a_selection_in_another_message() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::install(&ctx);
+        let texts = ["Meet me at noon today", "Lunch is on me today"];
+        ctx.add_plugin(crate::transcript::CopyAnnotator {
+            rows: std::sync::Arc::new(std::sync::Mutex::new(
+                texts
+                    .iter()
+                    .map(|text| crate::transcript::Row {
+                        body: (*text).to_owned(),
+                        ..Default::default()
+                    })
+                    .collect(),
+            )),
+        });
+        let [mut first, mut second] = texts.map(|text| message(Content::text(text)));
+        first.id = "first".into();
+        second.id = "second".into();
+        let run = |events| run_bubbles(&ctx, &[&first, &second], events);
+        run(Vec::new());
+        let word = |msg: &Message| {
+            let body = ctx
+                .data(|data| {
+                    data.get_temp::<Rect>(bubble_id("1@s.whatsapp.net", &msg.id).with("body"))
+                })
+                .expect("body rect");
+            pos2(body.right() - 12.0, body.center().y)
+        };
+        let select = |msg: &Message| {
+            // Let an earlier click grow old, or this would be a triple click.
+            for _ in 0..60 {
+                run(Vec::new());
+            }
+            for _ in 0..2 {
+                run(click_events(word(msg), egui::PointerButton::Primary));
+            }
+            for _ in 0..3 {
+                run(Vec::new());
+            }
+        };
+        let copy = |msg: &Message| {
+            run(click_events(word(msg), egui::PointerButton::Secondary));
+            let (menu, _) = run(Vec::new());
+            let item = menu_button_rect(&menu, "Copy text").expect("the menu is open");
+            let (_, actions) = run(click_events(item.center(), egui::PointerButton::Primary));
+            run(Vec::new());
+            actions.into_iter().find_map(|action| match action {
+                Action::CopyText(copied) => Some(copied),
+                _ => None,
+            })
+        };
+        select(&first);
+        assert_eq!(copy(&second).as_deref(), Some(texts[1]));
+        select(&first);
+        assert_eq!(copy(&first).as_deref(), Some("today"));
+        select(&second);
+        assert_eq!(copy(&second).as_deref(), Some("today"));
+    }
+
+    #[test]
+    fn right_clicking_a_link_in_a_message_offers_copy_link() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         crate::theme::install(&ctx);
@@ -16287,10 +16728,12 @@ END:VCARD"
             keyboard_navigation: &keyboard_navigation,
             names_or: &names_or,
             mention_names: &mention_names,
+            quoted: &|_| None,
             avatars: &avatars,
             contacts: &app.contacts,
             now: 0,
             animate: false,
+            hover_plays: false,
             player: &app.player,
             voice_speed: app.settings.voice_speed,
             video: &app.video,
@@ -16319,6 +16762,12 @@ END:VCARD"
             !phone_history_link_offered(true, true, &conversation),
             "the prefetch asks by itself"
         );
+        conversation.phone_quiet = true;
+        assert!(
+            phone_history_link_offered(true, true, &conversation),
+            "until the phone brought nothing"
+        );
+        conversation.phone_quiet = false;
         assert!(
             !phone_history_link_offered(false, false, &conversation),
             "a disconnected phone is not asked"
@@ -16597,10 +17046,10 @@ END:VCARD"
         };
         let height = |name: &str| estimated_height(&document(name), 900.0, false, 0);
         let short = height("Notes.pdf");
-        assert_eq!(short, 40.0 + 70.0);
+        assert_eq!(short, 40.0 + CARD_PICTURE + CARD_BUTTON);
         let start = "Winter 2027 price list, World of Toys ";
         let long = height(&start.repeat(2));
-        assert_eq!(long, short + 19.0);
+        assert!(long > short && long < short + 19.0, "{short} and {long}");
         assert_eq!(height(&start.repeat(20)), long);
     }
 
@@ -17303,10 +17752,12 @@ mod reaction_tests {
             keyboard_navigation: &keyboard_navigation,
             names_or: &names_or,
             mention_names: &mention_names,
+            quoted: &|_| None,
             avatars: &avatars,
             contacts: &app.contacts,
             now: 0,
             animate: false,
+            hover_plays: false,
             player: &app.player,
             voice_speed: app.settings.voice_speed,
             video: &app.video,
@@ -17543,8 +17994,8 @@ mod reaction_tests {
     }
 }
 
-/// A photo's view-once choice stays beside its caption and Send, with the
-/// same dashed-circle mark as on the phone. Its state is exposed to readers
+/// A photo's or video's view-once choice stays beside its caption and Send,
+/// with the same dashed-circle mark as on the phone. Its state is exposed to readers
 /// and keyboard users as a checkbox, even though it is drawn as an icon.
 fn view_once_button(app: &App, ui: &mut egui::Ui) -> egui::Response {
     let palette = app.palette;
@@ -17582,10 +18033,27 @@ fn view_once_button(app: &App, ui: &mut egui::Ui) -> egui::Response {
         };
         theme::paint_icon(ui, Icon::ViewOnce, rect, 24.0, color);
     }
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .bidi_hover_text(crate::i18n::gettext(
+    use crate::model::OnceMedia;
+    let hint = match app.pending_view_once_media() {
+        Some(OnceMedia::Photo) => crate::i18n::gettext(
+            app.locale,
+            "The recipient can open this photo only once, on their phone.",
+        ),
+        Some(OnceMedia::Video) => crate::i18n::gettext(
+            app.locale,
+            "The recipient can open this video only once, on their phone.",
+        ),
+        _ if app.pending.is_empty() && !app.composer.trim().is_empty() => crate::i18n::gettext(
             app.locale,
             "Send as view once (photo, MP4 video, voice note, or text).",
-        ))
+        ),
+        // Still on for a draft that other attachments joined.
+        _ => crate::i18n::gettext(
+            app.locale,
+            "View once is available for one photo or video at a time.",
+        ),
+    };
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .bidi_hover_text(hint)
 }

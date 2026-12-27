@@ -1967,6 +1967,31 @@ impl Content {
         }
     }
 
+    /// The text body or media caption that can be edited after sending.
+    ///
+    /// WhatsApp allows editing text messages and captions already present on
+    /// photos, ordinary videos (not round video notes), and documents. Media
+    /// sent without a caption cannot gain one.
+    pub fn editable_text(&self) -> Option<&str> {
+        match self {
+            Self::Text { text, .. } => Some(text.as_str()),
+            Self::Image {
+                caption: Some(text),
+                ..
+            }
+            | Self::Video {
+                caption: Some(text),
+                note: false,
+                ..
+            }
+            | Self::Document {
+                caption: Some(text),
+                ..
+            } if !text.is_empty() => Some(text.as_str()),
+            _ => None,
+        }
+    }
+
     /// Keeps the sound file `old`, another copy of this audio sticker,
     /// downloaded where this copy has none.
     fn keep_sticker_audio(&mut self, old: &Content) {
@@ -2038,6 +2063,30 @@ impl Content {
             if new.album.is_none() {
                 new.album.clone_from(&old.album);
             }
+        }
+    }
+
+    /// Replaces the editable text or caption in place, keeping any attachment.
+    /// Returns `false` when this content cannot be edited.
+    pub fn set_edited_text(&mut self, edited: String) -> bool {
+        match self {
+            Self::Text { .. } => {
+                *self = Self::text(edited);
+                true
+            }
+            Self::Image { caption, .. }
+            | Self::Video {
+                caption,
+                note: false,
+                ..
+            }
+            | Self::Document { caption, .. }
+                if caption.as_deref().is_some_and(|text| !text.is_empty()) =>
+            {
+                *caption = Some(edited);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -2324,6 +2373,9 @@ fn disappearing_summary(locale: crate::i18n::Locale, seconds: u32) -> String {
     crate::util::disappearing_line(locale, Some(seconds))
         .unwrap_or_else(|| crate::i18n::gettext(locale, "Disappearing messages").into_owned())
 }
+
+/// The kind a placeholder is filed as while its message could not be opened.
+pub const WAITING_FOR_MESSAGE: &str = "Waiting for this message. Open WhatsApp on your phone";
 
 /// What stands in for a message this device could not open, said in `locale`.
 /// The worker files the kind as a word, or a placeholder as its whole
@@ -3643,6 +3695,16 @@ pub enum InfoView {
 pub struct InfoPanel {
     pub chat: ChatId,
     pub view: InfoView,
+    /// Set while the panel shows a member opened from a group's members list,
+    /// so Back returns there; `None` when there is no list to return to.
+    pub back_to: Option<MembersReturn>,
+}
+
+/// The members list a member's info was opened from, as the reader left it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MembersReturn {
+    pub group: ChatId,
+    pub search: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3670,6 +3732,8 @@ pub enum Dialog {
     },
     /// Manages the local labels.
     Labels,
+    /// Confirms deleting a saved contact. The chat stays.
+    ConfirmRemoveContact(ChatId),
     /// Confirms deleting a chat, which cannot be undone.
     ConfirmDeleteChat(ChatId),
     /// Confirms clearing a chat's messages, which cannot be undone.
@@ -4090,7 +4154,12 @@ pub enum Action {
     /// Opens the info panel beside the conversation for a chat or a group
     /// member, on its overview.
     OpenInfo(ChatId),
+    /// Opens a member's info from a row of the panel's members, so Back can
+    /// return to the Members page when the row was there.
+    OpenMember(ChatId),
     CloseInfo,
+    /// Returns from a member's info to the group's members list.
+    BackToMembers,
     /// Moves the open info panel between its overview and its media view.
     ShowInfo(InfoView),
     /// Asks the worker again for the panel's listing after it failed.
@@ -4516,12 +4585,16 @@ pub enum Action {
         name: String,
     },
     /// Saves a contact through WhatsApp contact sync. `first` is the short
-    /// display name and `last` completes the full name.
+    /// display name and `last` completes the full name. `to_phone` is the
+    /// editor's "Also save to your phone's contacts" box.
     SaveContact {
         id: String,
         first: String,
         last: String,
+        to_phone: bool,
     },
+    /// Deletes a saved contact, here and on the phone.
+    RemoveContact(String),
     /// Checks a number, optionally saves it, and opens its chat.
     /// `to_phone` is the dialog's "Save to phone" choice; `None` uses the
     /// last one.
@@ -4601,6 +4674,15 @@ pub enum Action {
     SelectCommunity(Option<ChatId>),
     /// Opens the Communities tab focused on a specific community.
     OpenCommunity(ChatId),
+    /// Pins or unpins a community at the top of the Communities tab (stored locally per account).
+    TogglePinCommunity(ChatId),
+    /// Moves a pinned community up or down within the pinned order.
+    MovePinnedCommunity {
+        community: ChatId,
+        up: bool,
+    },
+    /// Collapses or expands a community's subgroup list in the Communities tab.
+    ToggleCollapseCommunity(ChatId),
     /// Joins a subgroup inside a community.
     JoinCommunitySubgroup {
         community: ChatId,
@@ -4651,15 +4733,6 @@ pub enum Action {
     },
     /// Loads participants across all linked groups of a community.
     LoadCommunityMembers(ChatId),
-    /// Pins or unpins a community in the Communities tab.
-    TogglePinCommunity(ChatId),
-    /// Collapses or expands a community card in the Communities tab.
-    ToggleCollapseCommunity(ChatId),
-    /// Reorders a pinned community up or down in the Communities tab.
-    MovePinnedCommunity {
-        community: ChatId,
-        up: bool,
-    },
     /// Replaces the labels worn by one chat.
     SetChatLabels {
         chat: ChatId,
@@ -4789,6 +4862,8 @@ pub enum Action {
     GoToReplied(String),
     /// Updates chat-list search text.
     Search(String),
+    /// Asks GitHub for a newer release now, whatever the setting says.
+    CheckForUpdates,
     ShowUpdate,
     CloseUpdate,
     DownloadUpdate,

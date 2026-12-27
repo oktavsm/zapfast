@@ -1059,17 +1059,17 @@ pub struct AccountSettings {
     /// The chip the Calls page last showed, as
     /// [`crate::model::CallFilter::key`] writes it; `None` shows every call.
     pub call_filter: Option<String>,
-    /// Community JIDs pinned to the top of the Communities tab.
-    #[serde(default)]
-    pub pinned_communities: Vec<String>,
-    /// Community JIDs collapsed to their header row in the Communities tab.
-    #[serde(default)]
-    pub collapsed_communities: Vec<String>,
     /// The theme Settings > Appearance chose while this account was on
     /// screen. `None` until the account has been shown, which then keeps
     /// the theme on screen as its own.
     #[serde(deserialize_with = "or_none", skip_serializing_if = "Option::is_none")]
     pub theme: Option<AccountTheme>,
+    /// Community JIDs pinned to the top of the Communities tab, in display order.
+    #[serde(default)]
+    pub pinned_communities: Vec<String>,
+    /// Community JIDs collapsed to their header row in the Communities tab.
+    #[serde(default)]
+    pub collapsed_communities: Vec<String>,
 }
 
 /// Reads a theme that may be unreadable here (a choice a newer release
@@ -1136,9 +1136,9 @@ impl Default for AccountSettings {
             history_prefetch: false,
             list_filter: None,
             call_filter: None,
+            theme: None,
             pinned_communities: Vec::new(),
             collapsed_communities: Vec::new(),
-            theme: None,
         }
     }
 }
@@ -1157,9 +1157,9 @@ impl AccountSettings {
             history_prefetch: false,
             list_filter: None,
             call_filter: None,
+            theme: Some(settings.account_theme()),
             pinned_communities: Vec::new(),
             collapsed_communities: Vec::new(),
-            theme: Some(settings.account_theme()),
         }
     }
 
