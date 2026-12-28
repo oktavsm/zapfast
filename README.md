@@ -1,6 +1,6 @@
 ## Custom Build (`feat/custom-builds`): Changelog & Downloads
 
-> Rolling custom build maintained on [`oktavsm/zapfast`](https://github.com/oktavsm/zapfast/tree/feat/custom-builds) on top of upstream [`crmne/zapfast`](https://github.com/crmne/zapfast) (`v0.23.0-beta.3` / `902b5d5`, including `whatsapp-rust 0.9.0`, pin/reorder/collapse communities `#1687`, live community subgroup rename `#1696`, view-once video sending, media caption editing `#1283`, delete contact `#1670`, keep starred messages on clear chat `#1713`, Linux desktop accent colour `#1683`, full RTL layout mirroring, `egui v0.38.0`, `fastframe v0.20.0`, native audio stickers `#1429`, Updates/Status `#1332`, and Communities `#1196`).
+> Rolling custom build maintained on [`oktavsm/zapfast`](https://github.com/oktavsm/zapfast/tree/feat/custom-builds) on top of upstream [`crmne/zapfast`](https://github.com/crmne/zapfast) (`v0.23.0` / `94d469c`, including `whatsapp-rust 0.9.0`, pin/reorder/collapse communities `#1687`, live community subgroup rename `#1696`, view-once video sending, media caption editing `#1283`, delete contact `#1670`, keep starred messages on clear chat `#1713`, Linux desktop accent colour `#1683`, full RTL layout mirroring, `egui v0.38.0`, `fastframe v0.20.0`, native audio stickers `#1429`, Updates/Status `#1332`, and Communities `#1196`).
 
 ### Downloads (`custom-latest`)
 
@@ -18,11 +18,11 @@
 | PR / Patch | Feature / Fix | Upstream Status |
 | --- | --- | --- |
 | [`crmne/zapfast#1196`](https://github.com/crmne/zapfast/pull/1196) | Dedicated **Communities** tab (`Ctrl+Shift+4`), Announcements & subgroup browsing, header switcher, and name-line community badges | **Landed in upstream `v0.22.0`** (`07f18d1`) |
-| [`crmne/zapfast#1195`](https://github.com/crmne/zapfast/pull/1195) | Toggleable chat-card label mini-pills, `+N` overflow badge, configurable max pills (`Auto / 1 / 2 / 3`), and zero-clone single-pass pill rendering | Open · Approved · Mergeable |
-| [`crmne/zapfast#1343`](https://github.com/crmne/zapfast/pull/1343) | Bidirectional WhatsApp Custom Lists & Business labels sync (`label_edit`, `label_jid`, `label_reordering`), global ON/OFF toggle, source badges, promote/reorder, fatal MAC-mismatch backoff, and zero idle SQLite polling | Open · Approved · Mergeable (`v0.23.0-beta.3`) |
-| [`crmne/zapfast#1687`](https://github.com/crmne/zapfast/pull/1687) | Communities split PR 1/6: pin, reorder, and collapse/expand communities with pin icon, keyboard-accessible chevron, and context menu | **Landed in upstream `v0.23.0-beta.3`** (`4a70c31`, `2aa689e`) |
-| [`crmne/zapfast#1695`](https://github.com/crmne/zapfast/pull/1695) | Communities split PR 2/6: create a new group inside a community via `new_group::Draft` (optional members, photo, unadded reporting, worker admin check) | Open · Refactored on `v0.23.0-beta.3` |
-| [`crmne/zapfast#1696`](https://github.com/crmne/zapfast/pull/1696) | Communities split PR 3/6: live rename sync (landed) + link/unlink subgroups | **Rename landed in `v0.23.0-beta.3`** (`d951a0c`) · Link/unlink draft |
+| [`crmne/zapfast#1195`](https://github.com/crmne/zapfast/pull/1195) | Toggleable chat-card label mini-pills, `+N` overflow badge, configurable max pills (`Auto / 1 / 2 / 3`), and zero-clone single-pass pill rendering | Open · Approved · CI green (`v0.23.0`) |
+| [`crmne/zapfast#1343`](https://github.com/crmne/zapfast/pull/1343) | Bidirectional WhatsApp Custom Lists & Business labels sync (`label_edit`, `label_jid`, `label_reordering`), global ON/OFF toggle, source badges, promote/reorder, fatal MAC-mismatch backoff, and zero idle SQLite polling | Open · Approved · CI green (`v0.23.0`) |
+| [`crmne/zapfast#1687`](https://github.com/crmne/zapfast/pull/1687) | Communities split PR 1/6: pin, reorder, and collapse/expand communities with pin icon, keyboard-accessible chevron, and context menu | **Landed in upstream `v0.23.0`** (`4a70c31`, `2aa689e`) |
+| [`crmne/zapfast#1695`](https://github.com/crmne/zapfast/pull/1695) | Communities split PR 2/6: create a new group inside a community via `new_group::Draft` (optional members, photo, unadded reporting, worker admin check) | Open · Refactored on `new_group::Draft` |
+| [`crmne/zapfast#1696`](https://github.com/crmne/zapfast/pull/1696) | Communities split PR 3/6: live rename sync (landed) + link/unlink subgroups | **Rename landed in `v0.23.0`** (`d951a0c`) · Link/unlink draft |
 | [`crmne/zapfast#1697`](https://github.com/crmne/zapfast/pull/1697), [`#1700`](https://github.com/crmne/zapfast/pull/1700) | Communities split PRs 4–5/6 (drafts): create/edit community info, searchable members modal & admin actions | Draft PRs (queued behind `#1695`) |
 | [`crmne/zapfast#1702`](https://github.com/crmne/zapfast/pull/1702) | Community deactivation with confirmation dialog | Closed upstream · Kept in custom build |
 | [`crmne/zapfast#1346`](https://github.com/crmne/zapfast/pull/1346) | Clickable & keyboard-accessible `<` and `>` horizontal scroll buttons on overflowing filter and label chip bars | Closed upstream · Kept in custom build |
@@ -35,7 +35,7 @@
 
 #### Detailed Changelog
 
-- **Upstream `main` sync (`v0.23.0-beta.1` / `e271a83`)**
+- **Upstream `main` sync (`v0.23.0` / `94d469c`)**
   - Includes upstream `v0.23.0-beta.1` with full RTL mirroring, `egui v0.38.0`, `fastframe v0.20.0`, native audio stickers with synced sound favorites (`#1429`), group invite links, message pinning, call log clearing, audio & video device selection (`#1214`), linking screen & unlink timeout fixes (`#1426`), Meta AI reply decryption recovery (`#1528`), call audio crackling fix (`#1598`), and Windows VC++-free builds (`#903`).
 - **Native WhatsApp features (`feat/native-wa-features`)**
   - **Native Scheduled Messages**: Uses `whatsapp-rust`'s E2EE `client.scheduled()` API (`prepare` / `publish` / `unschedule`), conditional-reveal archive persistence, AB prop detection, and **Schedule message** composer tool dialog.
