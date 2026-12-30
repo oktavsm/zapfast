@@ -1,6 +1,6 @@
 ## Custom Build (`feat/custom-builds`): Changelog & Downloads
 
-> Rolling custom build maintained on [`oktavsm/zapfast`](https://github.com/oktavsm/zapfast/tree/feat/custom-builds) on top of upstream [`crmne/zapfast`](https://github.com/crmne/zapfast) (`v0.23.0` / `94d469c`, including `whatsapp-rust 0.9.0`, pin/reorder/collapse communities `#1687`, live community subgroup rename `#1696`, view-once video sending, media caption editing `#1283`, delete contact `#1670`, keep starred messages on clear chat `#1713`, Linux desktop accent colour `#1683`, full RTL layout mirroring, `egui v0.38.0`, `fastframe v0.20.0`, native audio stickers `#1429`, Updates/Status `#1332`, and Communities `#1196`).
+> Rolling custom build maintained on [`oktavsm/zapfast`](https://github.com/oktavsm/zapfast/tree/feat/custom-builds) on top of upstream [`crmne/zapfast`](https://github.com/crmne/zapfast) (`v0.23.0` + `fe323fd`, including `zbus 5.19.1` security update `#1748`, Windows LocalCache unlock `#1753` & console-less ffmpeg `#1761`, `fastframe v0.21.0`, `whatsapp-rust 0.9.0`, pin/reorder/collapse communities `#1687`, live community subgroup rename `#1696`, view-once video sending, media caption editing `#1283`, delete contact `#1670`, keep starred messages on clear chat `#1713`, Linux desktop accent colour `#1683`, full RTL layout mirroring, `egui v0.38.0`, native audio stickers `#1429`, Updates/Status `#1332`, and Communities `#1196`).
 
 ### Downloads (`custom-latest`)
 
@@ -35,8 +35,8 @@
 
 #### Detailed Changelog
 
-- **Upstream `main` sync (`v0.23.0` / `94d469c`)**
-  - Includes upstream `v0.23.0-beta.1` with full RTL mirroring, `egui v0.38.0`, `fastframe v0.20.0`, native audio stickers with synced sound favorites (`#1429`), group invite links, message pinning, call log clearing, audio & video device selection (`#1214`), linking screen & unlink timeout fixes (`#1426`), Meta AI reply decryption recovery (`#1528`), call audio crackling fix (`#1598`), and Windows VC++-free builds (`#903`).
+- **Upstream `main` sync (`v0.23.0` + `fe323fd`)**
+  - Includes upstream `v0.23.0` plus post-release fixes through `fe323fd`: `zbus 5.19.1` security update (`#1748`), Windows AppData LocalCache archive unlock fix (`#1753`), console-less `ffmpeg` on Windows (`#1761`), Save as extension preservation (`#1762`), RTL custom title bar buttons (`#1742`), `fastframe v0.21.0`, and "Always" message pin duration, on top of full RTL mirroring, `egui v0.38.0`, native audio stickers with synced sound favorites (`#1429`), group invite links, message pinning, call log clearing, audio & video device selection (`#1214`), linking screen & unlink timeout fixes (`#1426`), Meta AI reply decryption recovery (`#1528`), call audio crackling fix (`#1598`), and Windows VC++-free builds (`#903`).
 - **Native WhatsApp features (`feat/native-wa-features`)**
   - **Native Scheduled Messages**: Uses `whatsapp-rust`'s E2EE `client.scheduled()` API (`prepare` / `publish` / `unschedule`), conditional-reveal archive persistence, AB prop detection, and **Schedule message** composer tool dialog.
   - **View-Once Video, Voice Notes, and experimental View-Once Text**: Extends view-once sending beyond photos to MP4 videos, voice notes (PTT), and an experimental view-once text toggle (`ExtendedTextMessage.view_once`).
